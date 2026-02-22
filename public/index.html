@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>GSD</title>
+    
+        <link rel="icon" type="image/png" href="favicon.png">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="GSD">
+
+        <script src="vendor/tailwindcss.js"></script>
+        <link href="vendor/remixicon.css" rel="stylesheet">
+    
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    colors: { gtd: { red: '#db4c3f', bg: '#fafafa', text: '#202020' }, dark: { bg: '#1f1f1f', surface: '#292929', text: '#e5e5e5' } }
+                }
+            }
+        }
+    </script>
+    <style>
+        ::-webkit-scrollbar { width: 8px; }
+        ::-webkit-scrollbar-thumb { background: #e5e5e5; border-radius: 4px; }
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+        
+        /* Drag & Drop Styles */
+        .parent-highlight {
+            background-color: rgba(59, 130, 246, 0.1) !important;
+            outline: 2px solid #3b82f6 !important;
+            outline-offset: -2px;
+            border-radius: 4px;
+        }
+        #drag-indicator {
+            transition: top 0.1s ease, left 0.1s ease, width 0.1s ease;
+        }
+
+        /* Loading States */
+        @keyframes pulse-loading {
+            0% { transform: scale(0.95); opacity: 0.5; }
+            50% { transform: scale(1.1); opacity: 1; }
+            100% { transform: scale(0.95); opacity: 0.5; }
+        }
+        .animate-pulse-loading {
+            animation: pulse-loading 1.5s infinite ease-in-out;
+        }
+    </style>
+</head>
+<body class="bg-gtd-bg text-gtd-text dark:bg-dark-bg dark:text-dark-text h-screen flex overflow-hidden">
+
+    <div id="sidebar" class="fixed inset-y-0 left-0 w-64 bg-gray-50 dark:bg-[#1f1f1f] border-r border-gray-200 dark:border-gray-700 transform -translate-x-full md:translate-x-0 transition-transform duration-200 z-30 flex flex-col shadow-xl md:shadow-none">
+        
+                <div id="user-profile-trigger" class="p-4 flex items-center justify-between cursor-pointer hover:bg-gray-200 dark:hover:bg-gray-800 transition-colors border-b border-transparent hover:border-gray-200 dark:hover:border-gray-700 select-none">
+            <div class="flex items-center gap-3 overflow-hidden">
+                <div class="w-8 h-8 rounded-full bg-gtd-red text-white flex items-center justify-center font-bold text-sm shrink-0">
+                    <span id="user-avatar-initial">G</span>
+                </div>
+                <div class="flex flex-col truncate">
+                    <span id="user-name-display" class="font-bold text-sm truncate">Guest</span>
+                    <span class="text-[10px] text-gray-500 uppercase tracking-wider flex items-center gap-1">Settings <i class="ri-arrow-down-s-line"></i></span>
+                </div>
+            </div>
+            <button id="sidebar-close-btn" class="md:hidden text-gray-500 hover:text-gray-700 dark:hover:text-gray-300">
+                <i class="ri-menu-fold-line text-xl"></i>
+            </button>
+        </div>
+        
+        <div id="sidebar-content" class="flex-1 overflow-y-auto px-2 space-y-6 mt-2">
+            <ul class="space-y-0.5">
+                <li id="nav-inbox" class="nav-item flex items-center gap-2 px-2 py-1.5 rounded cursor-pointer hover:bg-gray-200 dark:hover:bg-gray-700">
+                    <i class="ri-inbox-line text-blue-500 text-lg"></i> <span class="text-sm font-medium">Inbox</span>
+                </li>
+                <li id="nav-today" class="nav-item flex items-center gap-2 px-2 py-1.5 rounded cursor-pointer hover:bg-gray-200 dark:hover:bg-gray-700">
+                    <i class="ri-calendar-event-line text-green-500 text-lg"></i> <span class="text-sm font-medium">Today</span>
+                </li>
+            </ul>
+
+            <div>
+                <div class="flex items-center justify-between px-2 mb-1 group">
+                    <h3 class="text-xs font-bold text-gray-500 uppercase">Projects</h3>
+                    <button id="sidebar-add-project" class="text-gray-400 hover:text-gray-600 opacity-0 group-hover:opacity-100 transition-opacity">
+                        <i class="ri-add-line"></i>
+                    </button>
+                </div>
+                <ul id="project-tree" class="space-y-0.5"></ul>
+            </div>
+
+            <div>
+                <div class="flex items-center justify-between px-2 mb-1 group">
+                    <h3 class="text-xs font-bold text-gray-500 uppercase">Filters</h3>
+                    <button id="sidebar-add-filter" class="text-gray-400 hover:text-gray-600 opacity-0 group-hover:opacity-100 transition-opacity">
+                        <i class="ri-add-line"></i>
+                    </button>
+                </div>
+                <ul id="filter-list" class="space-y-0.5"></ul>
+            </div>
+
+            <div>
+                <div class="flex items-center justify-between px-2 mb-1 group">
+                    <h3 class="text-xs font-bold text-gray-500 uppercase">Contexts</h3>
+                    <button id="sidebar-add-label" class="text-gray-400 hover:text-gray-600 opacity-0 group-hover:opacity-100 transition-opacity">
+                        <i class="ri-add-line"></i>
+                    </button>
+                </div>
+                <ul id="label-list" class="space-y-0.5"></ul>
+            </div>
+        </div>
+        
+        <div class="p-4 border-t border-gray-200 dark:border-gray-700 flex gap-2 justify-center">
+            <span class="text-xs text-gray-400 font-mono">GSD v1.1</span>
+        </div>
+    </div>
+
+    <div class="flex-1 flex flex-col h-full w-full md:pl-64 transition-all duration-200">
+        <header class="h-12 border-b border-gray-200 dark:border-gray-700 flex items-center px-4 justify-between bg-white dark:bg-dark-surface shrink-0 relative">
+            <div class="flex items-center gap-3 w-full">
+                <button id="hamburger-btn" class="md:hidden text-gray-500">
+                    <i class="ri-menu-unfold-line text-xl"></i>
+                </button>
+                
+                <h1 id="view-title" class="font-bold text-lg truncate flex-1">Inbox</h1>
+                
+                <input id="search-view-input" type="text" 
+                       class="hidden absolute inset-0 w-full h-full px-12 bg-white dark:bg-dark-surface border-none outline-none font-mono text-sm text-gray-700 dark:text-gray-200 placeholder-gray-400" 
+                       placeholder="Filter... (e.g. @urgent & !#Work)" autocomplete="off">
+            </div>
+            
+                        <div id="status-area" class="flex items-center gap-3 relative z-10 cursor-pointer p-1 rounded hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors" title="Tap to reconnect">
+                                <div id="storage-indicator" class="text-lg leading-none"></div>
+                                <div id="connection-status" class="w-2.5 h-2.5 rounded-full bg-gray-300 dark:bg-gray-600"></div>
+            </div>
+        </header>
+
+        <main class="flex-1 overflow-y-auto p-4 md:p-8 max-w-3xl mx-auto w-full relative">
+            <ul id="task-list" class="flex flex-col pb-32"></ul>
+        </main>
+    </div>
+
+    <button id="fab-add-task" class="fixed bottom-6 right-6 w-14 h-14 bg-gtd-red rounded-full shadow-lg text-white text-3xl flex items-center justify-center hover:bg-red-600 transition-colors z-30 focus:outline-none focus:ring-4 focus:ring-red-300">
+        <i class="ri-add-line text-2xl"></i>
+    </button>
+
+    <div id="quick-add-modal" class="fixed inset-0 z-40 bg-black/50 hidden flex flex-col justify-end backdrop-blur-sm transition-opacity duration-200">
+        <div class="bg-white dark:bg-dark-surface p-4 shadow-2xl border-t border-gray-200 dark:border-gray-700 w-full md:max-w-2xl md:mx-auto md:mb-20 md:rounded-xl">
+            <form id="add-task-form" class="relative group">
+                <div class="flex flex-col gap-2">
+                    <input type="text" id="task-input" placeholder="What needs to be done? (#Project @Label p1)" 
+                           autocomplete="off"
+                           class="w-full text-lg bg-transparent border-none py-2 outline-none placeholder-gray-400 text-gray-800 dark:text-gray-100">
+                    <div class="flex justify-between items-center pt-2 border-t border-gray-100 dark:border-gray-700">
+                         <div class="text-xs text-gray-400 flex gap-2">
+                            <span class="bg-gray-100 dark:bg-gray-800 px-2 py-1 rounded flex items-center gap-1"><i class="ri-calendar-line"></i> Date</span>
+                            <span class="bg-gray-100 dark:bg-gray-800 px-2 py-1 rounded flex items-center gap-1"><i class="ri-hashtag"></i> Project</span>
+                            <span class="bg-gray-100 dark:bg-gray-800 px-2 py-1 rounded flex items-center gap-1"><i class="ri-price-tag-3-line"></i> Label</span>
+                            <span class="bg-gray-100 dark:bg-gray-800 px-2 py-1 rounded flex items-center gap-1"><i class="ri-flag-line"></i> Priority</span>
+                         </div>
+                        <button id="add-btn" type="submit" class="bg-gtd-red text-white font-bold text-sm px-4 py-1.5 rounded hover:bg-red-600 transition-colors disabled:opacity-50">
+                            Add Task
+                        </button>
+                    </div>
+                </div>
+            </form>
+        </div>
+        <div id="quick-add-backdrop" class="absolute inset-0 z-[-1]"></div>
+    </div>
+
+        <div id="quick-nav-modal" class="fixed inset-0 z-50 bg-black/50 hidden flex items-start justify-center pt-24 backdrop-blur-sm">
+        <div class="bg-white dark:bg-dark-surface w-full max-w-lg rounded-xl shadow-2xl border border-gray-200 dark:border-gray-700 overflow-hidden flex flex-col max-h-[60vh]">
+            <div class="p-3 border-b border-gray-100 dark:border-gray-700 flex items-center gap-3">
+                <i class="ri-search-line text-gray-400"></i>
+                <input id="quick-nav-input" type="text" 
+                       class="w-full bg-transparent border-none outline-none text-gray-800 dark:text-gray-100 placeholder-gray-400" 
+                       placeholder="Go to..." autocomplete="off">
+                <span class="text-xs text-gray-400 border border-gray-200 dark:border-gray-600 px-1.5 rounded">ESC</span>
+            </div>
+            <ul id="quick-nav-list" class="overflow-y-auto p-2 space-y-0.5 flex-1">
+                            </ul>
+        </div>
+    </div>
+
+        <div id="confirmation-modal" class="fixed inset-0 bg-black/50 z-[60] flex items-center justify-center hidden backdrop-blur-sm">
+        <div class="bg-white dark:bg-dark-surface p-6 rounded-lg shadow-xl w-80 max-w-sm">
+            <h3 class="font-bold text-lg mb-2">Confirm</h3>
+            <p id="confirmation-msg" class="text-sm text-gray-600 dark:text-gray-300 mb-6">Are you sure?</p>
+            <div class="flex justify-end gap-3">
+                <button id="confirm-cancel-btn" class="px-4 py-2 rounded text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-700 text-sm font-medium">Cancel</button>
+                <button id="confirm-ok-btn" class="px-4 py-2 rounded bg-gtd-red text-white hover:bg-red-600 text-sm font-bold">Confirm</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="touch-debug-console" class="hidden fixed bottom-0 left-0 right-0 h-48 bg-black/90 text-green-400 font-mono text-[10px] overflow-y-auto z-[100] p-2 border-t border-gray-600 pointer-events-none opacity-80">
+        <div class="font-bold border-b border-gray-700 mb-1">Touch Event Log</div>
+        <div id="touch-debug-content"></div>
+    </div>
+
+    <div id="login-modal" class="fixed inset-0 bg-black/50 z-50 flex items-center justify-center hidden">
+        <div class="bg-white dark:bg-dark-surface p-6 rounded-lg shadow-xl w-80">
+            <h2 class="text-xl font-bold mb-4">Welcome</h2>
+            <form id="login-form">
+                <input id="username-input" class="w-full border p-2 mb-4 rounded dark:bg-black/20 dark:border-gray-600" placeholder="Username" required>
+                <button class="w-full bg-gtd-red text-white py-2 rounded">Start</button>
+            </form>
+        </div>
+    </div>
+
+        <input type="file" id="import-file-input" accept=".json" class="hidden">
+
+    <div id="settings-modal" class="hidden fixed inset-0 bg-black/50 z-50 flex items-center justify-center">
+        <div class="bg-white p-6 rounded dark:bg-dark-surface w-80 shadow-2xl relative">
+            <button onclick="document.getElementById('settings-modal').classList.add('hidden')" class="absolute top-2 right-2 text-gray-400 hover:text-gray-600"><i class="ri-close-line text-xl"></i></button>
+            
+            <div class="flex items-center gap-3 mb-6 pb-4 border-b border-gray-100 dark:border-gray-700">
+                <div class="w-10 h-10 rounded-full bg-gray-200 dark:bg-gray-700 flex items-center justify-center text-lg">
+                    <i class="ri-user-line text-gray-500 dark:text-gray-300"></i>
+                </div>
+                <div>
+                    <div id="settings-username" class="font-bold text-lg">User</div>
+                    <div class="text-xs text-gray-500">Account Settings</div>
+                </div>
+            </div>
+
+            <h3 class="text-xs font-bold text-gray-500 uppercase mb-3 tracking-widest">Appearance</h3>
+            <div class="mb-6 space-y-3">
+                <button id="theme-toggle" class="w-full bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 text-sm py-2 rounded flex items-center justify-center gap-2 transition-colors">
+                    <i class="ri-moon-line"></i> <span>Toggle Dark Mode</span>
+                </button>
+            </div>
+
+            <h3 class="text-xs font-bold text-gray-500 uppercase mb-3 tracking-widest">Data & Backup</h3>
+            <div class="flex gap-2 mb-2">
+                <button id="btn-export" class="flex-1 bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 text-sm py-2 rounded flex flex-col items-center gap-1 transition-colors">
+                    <i class="ri-download-cloud-2-line text-lg"></i> Export
+                </button>
+                <button id="btn-import" class="flex-1 bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 text-sm py-2 rounded flex flex-col items-center gap-1 transition-colors">
+                    <i class="ri-upload-cloud-2-line text-lg"></i> Import
+                </button>
+            </div>
+            <button id="btn-export-report" class="w-full bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 text-sm py-2 mb-6 rounded flex items-center justify-center gap-2 transition-colors">
+                <i class="ri-file-text-line text-lg"></i> Export Markdown Report
+            </button>
+
+            <h3 class="text-xs font-bold text-gray-500 uppercase mb-3 tracking-widest">Preferences</h3>
+            <div class="mb-6 space-y-3">
+                <div class="flex items-center justify-between">
+                    <span class="text-sm">Show Touch Logs</span>
+                    <input type="checkbox" id="toggle-debug" class="w-4 h-4 text-gtd-red rounded focus:ring-gtd-red">
+                </div>
+            </div>
+
+            <button id="btn-signout" class="w-full text-red-500 border border-red-200 hover:bg-red-50 dark:hover:bg-red-900/20 py-2 rounded text-sm font-medium transition-colors">
+                Sign Out
+            </button>
+        </div>
+    </div>
+
+        <div id="project-modal" class="fixed inset-0 bg-black/50 z-50 flex items-center justify-center hidden">
+        <div class="bg-white dark:bg-dark-surface p-6 rounded-lg shadow-xl w-96 flex flex-col gap-4">
+            <div class="flex justify-between">
+                <h3 id="proj-modal-title" class="font-bold text-lg">Add Project</h3>
+                <button id="project-close-btn" class="text-gray-400"><i class="ri-close-line text-xl"></i></button>
+            </div>
+            <form id="project-form" class="flex flex-col gap-3">
+                <div class="flex flex-col gap-1">
+                    <label class="text-xs font-bold text-gray-500 uppercase">Name</label>
+                    <input id="proj-name" class="border p-2 rounded dark:bg-black/20 dark:border-gray-600" required>
+                </div>
+                <div class="flex gap-4">
+                    <div class="flex-1 flex flex-col gap-1">
+                        <label class="text-xs font-bold text-gray-500 uppercase">Color</label>
+                        <select id="proj-color" class="border p-2 rounded dark:bg-black/20 dark:border-gray-600">
+                            <option value="48">Grey</option>
+                            <option value="30">Red</option>
+                            <option value="31">Orange</option>
+                            <option value="32">Amber</option>
+                            <option value="49">Taupe</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="flex flex-col gap-1">
+                    <label class="text-xs font-bold text-gray-500 uppercase">Parent Project</label>
+                    <select id="proj-parent" class="border p-2 rounded dark:bg-black/20 dark:border-gray-600">
+                        <option value="">(No Parent)</option>
+                    </select>
+                </div>
+                <div id="proj-share-section" class="border-t border-gray-100 dark:border-gray-700 pt-3 hidden">
+                    <button type="button" id="btn-share-project" class="text-sm text-blue-500 font-bold hover:underline">+ Share with User</button>
+                </div>
+                <div class="flex justify-between items-center mt-2">
+                    <button type="button" id="btn-delete-project" class="text-red-500 text-sm hidden">Delete</button>
+                    <button type="submit" class="bg-gtd-red text-white px-4 py-2 rounded font-bold">Save</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <div id="filter-modal" class="fixed inset-0 bg-black/50 z-50 flex items-center justify-center hidden">
+        <div class="bg-white dark:bg-dark-surface p-6 rounded-lg shadow-xl w-96 flex flex-col gap-4">
+            <div class="flex justify-between">
+                <h3 id="filter-modal-title" class="font-bold text-lg">Add Filter</h3>
+                <button id="filter-close-btn" class="text-gray-400"><i class="ri-close-line text-xl"></i></button>
+            </div>
+            <form id="filter-form" class="flex flex-col gap-3">
+                <div class="flex flex-col gap-1">
+                    <label class="text-xs font-bold text-gray-500 uppercase">Name</label>
+                    <input id="filter-name" class="border p-2 rounded dark:bg-black/20 dark:border-gray-600" required>
+                </div>
+                <div class="flex flex-col gap-1">
+                    <label class="text-xs font-bold text-gray-500 uppercase">Query</label>
+                    <input id="filter-query" class="border p-2 rounded dark:bg-black/20 dark:border-gray-600 font-mono text-sm" placeholder="today & @urgent" required>
+                </div>
+                <div class="flex flex-col gap-1">
+                    <label class="text-xs font-bold text-gray-500 uppercase">Color</label>
+                    <select id="filter-color" class="border p-2 rounded dark:bg-black/20 dark:border-gray-600">
+                         <option value="48">Grey</option>
+                         <option value="30">Red</option>
+                         <option value="31">Orange</option>
+                    </select>
+                </div>
+                <div class="flex justify-between items-center mt-2">
+                    <button type="button" id="btn-delete-filter" class="text-red-500 text-sm hidden">Delete</button>
+                    <button type="submit" class="bg-gtd-red text-white px-4 py-2 rounded font-bold">Save</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <div id="label-modal" class="fixed inset-0 bg-black/50 z-50 flex items-center justify-center hidden">
+        <div class="bg-white dark:bg-dark-surface p-6 rounded-lg shadow-xl w-80 flex flex-col gap-4">
+            <div class="flex justify-between">
+                <h3 id="lbl-modal-title" class="font-bold text-lg">Add Label</h3>
+                <button id="label-close-btn" class="text-gray-400"><i class="ri-close-line text-xl"></i></button>
+            </div>
+            <form id="label-form" class="flex flex-col gap-3">
+                <div class="flex flex-col gap-1">
+                    <label class="text-xs font-bold text-gray-500 uppercase">Name</label>
+                    <input id="lbl-name" class="border p-2 rounded dark:bg-black/20 dark:border-gray-600" required>
+                </div>
+                <div class="flex flex-col gap-1">
+                    <label class="text-xs font-bold text-gray-500 uppercase">Color</label>
+                    <select id="lbl-color" class="border p-2 rounded dark:bg-black/20 dark:border-gray-600">
+                        <option value="30">Berry Red</option>
+                        <option value="31">Red</option>
+                        <option value="32">Orange</option>
+                        <option value="48">Grey</option>
+                    </select>
+                </div>
+                <div class="flex justify-between items-center mt-2">
+                    <button type="button" id="btn-delete-label" class="text-red-500 text-sm hidden">Delete</button>
+                    <button type="submit" class="bg-gtd-red text-white px-4 py-2 rounded font-bold">Save</button>
+                </div>
+            </form>
+        </div>
+    </div>
+    
+    <div id="edit-modal" class="fixed inset-0 bg-black/50 z-50 hidden flex items-center justify-center">
+        <div class="bg-white p-6 rounded w-full max-w-lg relative dark:bg-dark-surface">
+            <button id="edit-close-btn" class="absolute top-2 right-2 text-gray-400"><i class="ri-close-line text-xl"></i></button>
+            <textarea id="edit-content" class="w-full text-lg p-2 border rounded mb-4 dark:bg-black/20 dark:border-gray-600" rows="2"></textarea>
+            <div class="grid grid-cols-2 gap-4 mb-4">
+                <select id="edit-project" class="border p-2 rounded dark:bg-black/20 dark:border-gray-600"></select>
+                <input type="date" id="edit-due-date" class="border p-2 rounded dark:bg-black/20 dark:border-gray-600">
+                <select id="edit-priority" class="border p-2 rounded dark:bg-black/20 dark:border-gray-600">
+                    <option value="4">P4</option><option value="3">P3</option><option value="2">P2</option><option value="1">P1</option>
+                </select>
+                <input id="edit-recurrence" placeholder="Recurrence" class="border p-2 rounded dark:bg-black/20 dark:border-gray-600">
+            </div>
+            <div class="flex gap-2 items-center mb-4 border p-2 rounded dark:border-gray-600">
+                <div id="edit-labels-list" class="flex gap-1 flex-wrap"></div>
+                <select id="edit-label-add" class="text-xs bg-transparent text-gray-500 dark:text-gray-400 border-none outline-none cursor-pointer hover:text-gray-700 dark:hover:text-gray-200 transition-colors"><option value="">Add Context...</option></select>
+            </div>
+            <div class="text-right"><button id="edit-save-btn" class="bg-gtd-red text-white px-4 py-2 rounded">Save</button></div>
+        </div>
+    </div>
+    
+    <script src="vendor/sqlite3-worker1-promiser.js"></script>
+    <script type="module" src="js/app.js"></script>
+</body>
+</html>
