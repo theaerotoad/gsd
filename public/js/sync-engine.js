@@ -6,6 +6,7 @@ class SyncEngine extends EventTarget {
     constructor() {
         super();
         this.isSyncing = false;
+        this.pendingPush = false;
         this.networkStatus = navigator.onLine ? 'online' : 'offline';
         this.syncToken = parseInt(localStorage.getItem('sync_token') || '0');
         
@@ -357,7 +358,10 @@ class SyncEngine extends EventTarget {
     }
 
     async pushSync() {
-        if (this.isSyncing) return;
+        if (this.isSyncing) {
+            this.pendingPush = true; // Queue a follow-up push
+            return;
+        }
         if (!dbLocal.promiser) return;
 
         const userId = localStorage.getItem('user_id');
@@ -457,12 +461,23 @@ class SyncEngine extends EventTarget {
             } else {
                  this.dispatchEvent(new CustomEvent('sync-success'));
             }
+            
+            // If we hit our 50 item batch limit, we automatically need another push
+            if (commands && commands.length === 50) {
+                this.pendingPush = true;
+            }
 
         } catch (e) {
             this.log(`Sync Error: ${e.message}`);
             this.dispatchEvent(new CustomEvent('status-change', { detail: { status: 'error' } }));
         } finally {
             this.isSyncing = false;
+            
+            // Auto-resume if commands were queued while we were busy or we hit a batch limit
+            if (this.pendingPush) {
+                this.pendingPush = false;
+                this.pushSync();
+            }
         }
     }
 }
