@@ -212,9 +212,13 @@ class VoiceRecorder {
             const data = await response.json();
             if (data.text) {
                 let cleanText = data.text.replace(/\[.*?\]/g, '').trim();
+                // Strip leading non-alphanumeric characters (like "- " or "* ")
+                cleanText = cleanText.replace(/^[^\p{L}\p{N}]+/u, '');
+                // Strip trailing punctuation (periods, commas, question marks, exclamation points)
                 cleanText = cleanText.replace(/[.,?!]+$/, '');
+                // Ensure it's a single line by converting all newlines to spaces
                 cleanText = cleanText.replace(/\n/g, ' ');
-                return cleanText;
+                return cleanText.trim();
             }
             return null;
         } catch (error) {
