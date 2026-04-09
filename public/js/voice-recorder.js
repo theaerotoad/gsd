@@ -113,9 +113,10 @@ class VoiceRecorder {
 
     async transcribe(audioBlob, endpoint) {
         try {
+            const modelName = localStorage.getItem('whisper_model') || 'whisper';
             const formData = new FormData();
             formData.append('file', audioBlob, 'audio.wav');
-            formData.append('model', 'whisper-base'); 
+            formData.append('model', modelName); 
             formData.append('response_format', 'json');
             formData.append('endpoint', endpoint); // Send endpoint to our proxy
 
@@ -126,7 +127,15 @@ class VoiceRecorder {
 
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
             const data = await response.json();
-            return data.text ? data.text.replace(/\[.*?\]/g, '').trim() : null;
+            if (data.text) {
+                let cleanText = data.text.replace(/\[.*?\]/g, '').trim();
+                // Strip trailing punctuation (periods, commas, question marks, exclamation points)
+                cleanText = cleanText.replace(/[.,?!]+$/, '');
+                // Ensure it's a single line by converting all newlines to spaces
+                cleanText = cleanText.replace(/\n/g, ' ');
+                return cleanText;
+            }
+            return null;
         } catch (error) {
             console.error("Transcription error:", error);
             return null;

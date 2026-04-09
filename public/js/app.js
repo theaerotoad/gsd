@@ -448,17 +448,41 @@ const App = {
             });
         }
 
+        const whisperModelInput = document.getElementById('whisper-model-input');
+        if(whisperModelInput) {
+            whisperModelInput.value = localStorage.getItem('whisper_model') || '';
+            whisperModelInput.addEventListener('change', (e) => {
+                localStorage.setItem('whisper_model', e.target.value.trim());
+            });
+        }
+
         const btnMic = document.getElementById('btn-mic');
         if (btnMic) {
             btnMic.onclick = async () => {
                 if (voiceRecorder.isListening) {
                     voiceRecorder.stop();
                 } else {
-                    await voiceRecorder.start((text) => {
+                    await voiceRecorder.start(async (text) => {
                         const taskInput = document.getElementById('task-input');
                         if (taskInput) {
+                            let processedText = text;
+                            
+                            // Infer Projects
+                            const projects = await dbLocal.query("SELECT name FROM projects WHERE is_deleted=0");
+                            projects.forEach(p => {
+                                const regex = new RegExp(`\\b(${p.name})\\b`, 'gi');
+                                processedText = processedText.replace(regex, '#$1');
+                            });
+
+                            // Infer Contexts (Labels)
+                            const labels = await dbLocal.query("SELECT name FROM labels WHERE is_deleted=0");
+                            labels.forEach(l => {
+                                const regex = new RegExp(`\\b(${l.name})\\b`, 'gi');
+                                processedText = processedText.replace(regex, '@$1');
+                            });
+
                             const val = taskInput.value.trim();
-                            taskInput.value = val ? `${val} ${text}` : text;
+                            taskInput.value = val ? `${val} ${processedText}` : processedText;
                             taskInput.focus();
                         }
                     });
