@@ -2,6 +2,19 @@ class VoiceRecorder {
     constructor() {
         this.myvad = null;
         this.isListening = false;
+        this.isProcessing = false;
+        this.audioCtx = null;
+        this.stream = null;
+        this.processor = null;
+        this.fullBuffer = [];
+        this.endpoint = '';
+        this.onTextTranscribed = null;
+        this.onStatusChange = null;
+    }
+
+    playSound(filename) {
+        const audio = new Audio(filename);
+        audio.play().catch(e => console.warn("Audio play failed:", e));
     }
 
     async start(onTextTranscribed, onStatusChange = null) {
@@ -12,28 +25,56 @@ class VoiceRecorder {
             return;
         }
 
-        const endpoint = localStorage.getItem('whisper_endpoint') || 'http://127.0.0.1:8080/v1/audio/transcriptions';
+        this.endpoint = localStorage.getItem('whisper_endpoint') || 'http://127.0.0.1:8080/v1/audio/transcriptions';
+        this.onTextTranscribed = onTextTranscribed;
+        this.onStatusChange = onStatusChange;
+        this.fullBuffer = [];
+        this.isProcessing = false;
 
         try {
-            if (onStatusChange) onStatusChange('initializing');
+            if (this.onStatusChange) this.onStatusChange('initializing');
             this.updateUI(true);
 
+            const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+            this.audioCtx = new AudioContextClass({ sampleRate: 16000 });
+            this.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, sampleRate: 16000, echoCancellation: true, noiseSuppression: true } });
+
+            // Setup a manual buffer. This allows us to harvest the audio if the user clicks 
+            // the Stop button manually before VAD detects a natural silence breakpoint.
+            this.processor = this.audioCtx.createScriptProcessor(4096, 1, 1);
+            this.processor.onaudioprocess = (e) => {
+                if (this.isListening && !this.isProcessing) {
+                    this.fullBuffer.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+                }
+            };
+            const source = this.audioCtx.createMediaStreamSource(this.stream);
+            const gainNode = this.audioCtx.createGain();
+            gainNode.gain.value = 0; // Prevent feedback loop
+            source.connect(this.processor);
+            this.processor.connect(gainNode);
+            gainNode.connect(this.audioCtx.destination);
+
             this.myvad = await window.vad.MicVAD.new({
+                stream: this.stream, // Feed the same stream to VAD
                 redemptionMs: 1400,
                 positiveSpeechThreshold: 0.5,
                 negativeSpeechThreshold: 0.35,
                 onSpeechStart: () => {
-                    if (onStatusChange) onStatusChange('speaking');
+                    if (this.onStatusChange) this.onStatusChange('speaking');
                 },
                 onSpeechEnd: async (audio) => {
-                    if (onStatusChange) onStatusChange('processing');
-                    this.updateUI(true, true); // Processing pulse indicator
+                    if (this.isProcessing) return;
+                    this.isProcessing = true;
+                    this.playSound('dink.wav');
+                    
+                    if (this.onStatusChange) this.onStatusChange('processing');
+                    this.updateUI(true, true); 
                     const wavBlob = this.encodeWAV(audio, 16000);
-                    const text = await this.transcribe(wavBlob, endpoint);
-                    if (text && onTextTranscribed) {
-                        onTextTranscribed(text);
+                    const text = await this.transcribe(wavBlob, this.endpoint);
+                    if (text && this.onTextTranscribed) {
+                        this.onTextTranscribed(text);
                     }
-                    this.stop(); // Stop listening after one command for quick add
+                    this.stop(); 
                 },
                 onnxWASMBasePath: "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/",
                 baseAssetPath: "https://cdn.jsdelivr.net/npm/@ricky0123/vad-web@0.0.29/dist/",
@@ -41,13 +82,42 @@ class VoiceRecorder {
 
             this.myvad.start();
             this.isListening = true;
-            if (onStatusChange) onStatusChange('listening');
+            this.playSound('dink.wav');
+            if (this.onStatusChange) this.onStatusChange('listening');
 
         } catch (err) {
             console.error("VAD Error", err);
             this.stop();
-            if (onStatusChange) onStatusChange('error');
+            if (this.onStatusChange) this.onStatusChange('error');
         }
+    }
+
+    async stopAndProcess() {
+        if (!this.isListening || this.isProcessing) return;
+        this.isProcessing = true;
+        this.playSound('dink.wav');
+        
+        if (this.onStatusChange) this.onStatusChange('processing');
+        this.updateUI(true, true);
+        
+        let totalSamples = 0;
+        for (let b of this.fullBuffer) totalSamples += b.length;
+        
+        if (totalSamples > 0) {
+            const merged = new Float32Array(totalSamples);
+            let offset = 0;
+            for (let b of this.fullBuffer) {
+                merged.set(b, offset);
+                offset += b.length;
+            }
+            const wavBlob = this.encodeWAV(merged, 16000);
+            const text = await this.transcribe(wavBlob, this.endpoint);
+            if (text && this.onTextTranscribed) {
+                this.onTextTranscribed(text);
+            }
+        }
+        
+        this.stop();
     }
 
     stop() {
@@ -56,7 +126,20 @@ class VoiceRecorder {
             this.myvad.destroy();
             this.myvad = null;
         }
+        if (this.processor) {
+            this.processor.disconnect();
+            this.processor = null;
+        }
+        if (this.stream) {
+            this.stream.getTracks().forEach(t => t.stop());
+            this.stream = null;
+        }
+        if (this.audioCtx) {
+            this.audioCtx.close();
+            this.audioCtx = null;
+        }
         this.isListening = false;
+        this.isProcessing = false;
         this.updateUI(false);
     }
 
@@ -118,7 +201,7 @@ class VoiceRecorder {
             formData.append('file', audioBlob, 'audio.wav');
             formData.append('model', modelName); 
             formData.append('response_format', 'json');
-            formData.append('endpoint', endpoint); // Send endpoint to our proxy
+            formData.append('endpoint', endpoint);
 
             const response = await fetch('/api/transcribe', {
                 method: 'POST',
@@ -129,9 +212,7 @@ class VoiceRecorder {
             const data = await response.json();
             if (data.text) {
                 let cleanText = data.text.replace(/\[.*?\]/g, '').trim();
-                // Strip trailing punctuation (periods, commas, question marks, exclamation points)
                 cleanText = cleanText.replace(/[.,?!]+$/, '');
-                // Ensure it's a single line by converting all newlines to spaces
                 cleanText = cleanText.replace(/\n/g, ' ');
                 return cleanText;
             }

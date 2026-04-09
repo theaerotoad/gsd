@@ -460,7 +460,7 @@ const App = {
         if (btnMic) {
             btnMic.onclick = async () => {
                 if (voiceRecorder.isListening) {
-                    voiceRecorder.stop();
+                    await voiceRecorder.stopAndProcess();
                 } else {
                     await voiceRecorder.start(async (text) => {
                         const taskInput = document.getElementById('task-input');
@@ -471,14 +471,14 @@ const App = {
                             const projects = await dbLocal.query("SELECT name FROM projects WHERE is_deleted=0");
                             projects.forEach(p => {
                                 const regex = new RegExp(`\\b(${p.name})\\b`, 'gi');
-                                processedText = processedText.replace(regex, '#$1');
+                                processedText = processedText.replace(regex, `#${p.name}`);
                             });
 
                             // Infer Contexts (Labels)
                             const labels = await dbLocal.query("SELECT name FROM labels WHERE is_deleted=0");
                             labels.forEach(l => {
                                 const regex = new RegExp(`\\b(${l.name})\\b`, 'gi');
-                                processedText = processedText.replace(regex, '@$1');
+                                processedText = processedText.replace(regex, `@${l.name}`);
                             });
 
                             const val = taskInput.value.trim();
