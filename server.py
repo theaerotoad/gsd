@@ -247,13 +247,19 @@ def proxy_transcribe():
     payload = {k: v for k, v in request.form.items() if k != 'endpoint'}
     
     try:
-        files = {'file': (audio_file.filename, audio_file.stream, audio_file.mimetype)}
+        # Read the file into memory so 'requests' knows the exact Content-Length.
+        # Passing the stream directly forces 'Transfer-Encoding: chunked', 
+        # which many simple local AI servers reject with a 400 Bad Request.
+        files = {'file': (audio_file.filename, audio_file.read(), audio_file.mimetype)}
         resp = requests.post(target_endpoint, data=payload, files=files, timeout=30)
         resp.raise_for_status()
         return jsonify(resp.json())
     except requests.RequestException as e:
-        print(f"Proxy Transcription Error: {e}")
-        return jsonify({"error": str(e)}), 502
+        error_msg = str(e)
+        if e.response is not None:
+            error_msg += f" | Server Reply: {e.response.text}"
+        print(f"Proxy Transcription Error: {error_msg}")
+        return jsonify({"error": error_msg}), 502
 
 # --- SYNC LOGIC ---
 
