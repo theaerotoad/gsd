@@ -150,6 +150,7 @@ const App = {
     toggleQuickAdd(show, autoMic = false) {
         const modal = document.getElementById('quick-add-modal');
         const input = document.getElementById('task-input');
+        this.isAutoMic = autoMic;
         
         if (show) {
             modal.classList.remove('hidden');
@@ -433,11 +434,21 @@ const App = {
 
         const debugToggle = document.getElementById('toggle-debug');
         if(debugToggle) {
+             debugToggle.checked = localStorage.getItem('show_touch_debug') === 'true';
              debugToggle.onchange = (e) => {
                 localStorage.setItem('show_touch_debug', e.target.checked);
                 if(e.target.checked) document.getElementById('touch-debug-console').classList.remove('hidden');
                 else document.getElementById('touch-debug-console').classList.add('hidden');
              };
+        }
+
+        const autoAddToggle = document.getElementById('toggle-auto-add');
+        if (autoAddToggle) {
+            const storedVal = localStorage.getItem('auto_add_voice');
+            autoAddToggle.checked = storedVal !== 'false'; // Default to true
+            autoAddToggle.onchange = (e) => {
+                localStorage.setItem('auto_add_voice', e.target.checked);
+            };
         }
 
         const whisperEndpointInput = document.getElementById('whisper-endpoint-input');
@@ -484,6 +495,11 @@ const App = {
                             const val = taskInput.value.trim();
                             taskInput.value = val ? `${val} ${processedText}` : processedText;
                             taskInput.focus();
+                            
+                            const shouldAutoAdd = localStorage.getItem('auto_add_voice') !== 'false';
+                            if (this.isAutoMic && shouldAutoAdd) {
+                                document.getElementById('add-btn').click();
+                            }
                         }
                     });
                 }
