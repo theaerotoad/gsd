@@ -6,6 +6,7 @@ import uuid
 import datetime
 import queue
 import time
+import requests
 from flask import Flask, request, jsonify, send_from_directory, Response
 
 # Global configuration placeholders
@@ -230,6 +231,29 @@ def sync():
         return jsonify({"error": f"Internal Server Error: {e}"}), 500
     finally:
         conn.close()
+
+@app.route('/api/transcribe', methods=['POST'])
+def proxy_transcribe():
+    if 'file' not in request.files:
+        return jsonify({"error": "No audio file provided"}), 400
+
+    target_endpoint = request.form.get('endpoint')
+    if not target_endpoint:
+        return jsonify({"error": "No target endpoint configured"}), 400
+
+    audio_file = request.files['file']
+    
+    # Pass along the rest of the form data to the target endpoint
+    payload = {k: v for k, v in request.form.items() if k != 'endpoint'}
+    
+    try:
+        files = {'file': (audio_file.filename, audio_file.stream, audio_file.mimetype)}
+        resp = requests.post(target_endpoint, data=payload, files=files, timeout=30)
+        resp.raise_for_status()
+        return jsonify(resp.json())
+    except requests.RequestException as e:
+        print(f"Proxy Transcription Error: {e}")
+        return jsonify({"error": str(e)}), 502
 
 # --- SYNC LOGIC ---
 

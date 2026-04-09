@@ -117,8 +117,9 @@ class VoiceRecorder {
             formData.append('file', audioBlob, 'audio.wav');
             formData.append('model', 'whisper-base'); 
             formData.append('response_format', 'json');
+            formData.append('endpoint', endpoint); // Send endpoint to our proxy
 
-            const response = await fetch(endpoint, {
+            const response = await fetch('/api/transcribe', {
                 method: 'POST',
                 body: formData,
             });
