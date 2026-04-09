@@ -203,7 +203,7 @@ class VoiceRecorder {
             formData.append('response_format', 'json');
             formData.append('endpoint', endpoint);
 
-            const response = await fetch('/api/transcribe', {
+            const response = await fetch('api/transcribe', {
                 method: 'POST',
                 body: formData,
             });
