@@ -9,6 +9,7 @@ import QueryCompiler from './query-compiler.js';
 import CONFIG from './config.js';
 import backupSystem from './backup-system.js';
 import keyboardNav from './keyboard-nav.js';
+import voiceRecorder from './voice-recorder.js';
 
 const App = {
     currentFilter: { type: 'inbox', id: null },
@@ -146,17 +147,25 @@ const App = {
         }
     },
 
-    toggleQuickAdd(show) {
+    toggleQuickAdd(show, autoMic = false) {
         const modal = document.getElementById('quick-add-modal');
         const input = document.getElementById('task-input');
         
         if (show) {
             modal.classList.remove('hidden');
-            setTimeout(() => input.focus(), 50); 
+            setTimeout(() => {
+                input.focus();
+                if (autoMic && !voiceRecorder.isListening) {
+                    document.getElementById('btn-mic').click();
+                }
+            }, 50); 
         } else {
             modal.classList.add('hidden');
             uiRenderer.hideSuggestions();
             input.blur();
+            if (voiceRecorder.isListening) {
+                voiceRecorder.stop();
+            }
         }
     },
 
@@ -222,7 +231,34 @@ const App = {
         if (closeSidebarBtn) closeSidebarBtn.onclick = () => this.toggleSidebar(false);
 
         const fab = document.getElementById('fab-add-task');
-        if (fab) fab.onclick = () => this.toggleQuickAdd(true);
+        if (fab) {
+            let longPressTimer;
+            let isLongPress = false;
+
+            const startPress = (e) => {
+                if (e.type === 'touchstart') e.preventDefault(); // Prevent duplicate touch events
+                isLongPress = false;
+                longPressTimer = setTimeout(() => {
+                    isLongPress = true;
+                    this.toggleQuickAdd(true, true);
+                }, 500); // Trigger auto-mic long press after 500ms
+            };
+
+            const endPress = (e) => {
+                clearTimeout(longPressTimer);
+                if (!isLongPress && e.type !== 'mouseleave' && e.type !== 'touchcancel') {
+                    this.toggleQuickAdd(true);
+                }
+                isLongPress = false;
+            };
+
+            fab.addEventListener('mousedown', startPress);
+            fab.addEventListener('touchstart', startPress, { passive: false });
+            fab.addEventListener('mouseup', endPress);
+            fab.addEventListener('touchend', endPress);
+            fab.addEventListener('mouseleave', endPress);
+            fab.addEventListener('touchcancel', endPress);
+        }
 
         const qaBackdrop = document.getElementById('quick-add-backdrop');
         if (qaBackdrop) qaBackdrop.onclick = () => this.toggleQuickAdd(false);
@@ -302,6 +338,7 @@ const App = {
             
             const btn = document.getElementById('add-btn');
             btn.disabled = true;
+            if (voiceRecorder.isListening) voiceRecorder.stop();
 
             try {
                 const parsed = nlpProcessor.parse(rawText);
@@ -401,6 +438,32 @@ const App = {
                 if(e.target.checked) document.getElementById('touch-debug-console').classList.remove('hidden');
                 else document.getElementById('touch-debug-console').classList.add('hidden');
              };
+        }
+
+        const whisperEndpointInput = document.getElementById('whisper-endpoint-input');
+        if(whisperEndpointInput) {
+            whisperEndpointInput.value = localStorage.getItem('whisper_endpoint') || '';
+            whisperEndpointInput.addEventListener('change', (e) => {
+                localStorage.setItem('whisper_endpoint', e.target.value.trim());
+            });
+        }
+
+        const btnMic = document.getElementById('btn-mic');
+        if (btnMic) {
+            btnMic.onclick = async () => {
+                if (voiceRecorder.isListening) {
+                    voiceRecorder.stop();
+                } else {
+                    await voiceRecorder.start((text) => {
+                        const taskInput = document.getElementById('task-input');
+                        if (taskInput) {
+                            const val = taskInput.value.trim();
+                            taskInput.value = val ? `${val} ${text}` : text;
+                            taskInput.focus();
+                        }
+                    });
+                }
+            };
         }
     },
 
