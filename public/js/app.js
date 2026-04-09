@@ -33,17 +33,34 @@ const App = {
     setupGlobalLogging() {
         const debugConsole = document.getElementById('touch-debug-content');
         const originalLog = console.log;
+        const originalWarn = console.warn;
+        const originalError = console.error;
+        
         const writeToScreen = (type, args) => {
              const isDebugVisible = document.getElementById('touch-debug-console') && 
                                     !document.getElementById('touch-debug-console').classList.contains('hidden');
             if (isDebugVisible && debugConsole) {
                 const line = document.createElement('div');
-                line.className = type === 'error' ? 'text-red-400' : 'text-green-400';
-                line.textContent = args.map(String).join(' ');
+                if (type === 'error') line.className = 'text-red-400 font-bold break-words';
+                else if (type === 'warn') line.className = 'text-yellow-400 break-words';
+                else line.className = 'text-green-400 break-words';
+                
+                // Parse objects/errors nicely instead of [object Object]
+                const parsedArgs = args.map(a => {
+                    if (a instanceof Error) return a.message;
+                    if (typeof a === 'object') return JSON.stringify(a);
+                    return String(a);
+                });
+                
+                line.textContent = `[${type.toUpperCase()}] ` + parsedArgs.join(' ');
                 debugConsole.appendChild(line);
+                debugConsole.scrollTop = debugConsole.scrollHeight; // Auto-scroll
             }
         };
+        
         console.log = (...args) => { originalLog.apply(console, args); writeToScreen('log', args); };
+        console.warn = (...args) => { originalWarn.apply(console, args); writeToScreen('warn', args); };
+        console.error = (...args) => { originalError.apply(console, args); writeToScreen('error', args); };
     },
 
     checkAuth() {

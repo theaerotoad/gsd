@@ -405,6 +405,10 @@ class SyncEngine extends EventTarget {
             // Safer Upsert that doesn't blindly trust server schema
             const upsert = async (table, data) => {
                 try {
+                    // Strip server-only tracking columns that break local SQLite
+                    delete data.added_by_uid;
+                    delete data.section_id;
+                    
                     const cols = Object.keys(data).join(',');
                     const holders = Object.keys(data).map(()=>'?').join(',');
                     await dbLocal.run(`INSERT OR REPLACE INTO ${table} (${cols}) VALUES (${holders})`, Object.values(data));
