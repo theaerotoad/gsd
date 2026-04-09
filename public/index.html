@@ -396,6 +396,11 @@
         </div>
     </div>
     
+    <div id="toast-notification" class="fixed bottom-24 left-1/2 transform -translate-x-1/2 bg-gray-800 dark:bg-gray-700 text-white px-4 py-2 rounded-full shadow-lg transition-opacity duration-300 opacity-0 pointer-events-none z-[100] flex items-center gap-2 text-sm max-w-[90vw]">
+        <i class="ri-check-line text-green-400"></i>
+        <span id="toast-message" class="truncate"></span>
+    </div>
+
     <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/ort.wasm.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/@ricky0123/vad-web@0.0.29/dist/bundle.min.js"></script>
     <script src="vendor/sqlite3-worker1-promiser.js"></script>
