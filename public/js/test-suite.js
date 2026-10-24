@@ -27,12 +27,17 @@ const QueryCompilerTests = {
 
 // --- RUN TESTS ---
 
-window.addEventListener('DOMContentLoaded', async () => {
-    
+// Run immediately (module scripts are automatically deferred until HTML is parsed)
+async function runAll() {
     // Run all your suites here sequentially
     await runSuite("Sanity Checks", MathExampleTests);
     await runSuite("Query Compiler", QueryCompilerTests);
     
     // Signal completion
     finishTests();
+}
+
+runAll().catch(err => {
+    console.error("Test execution failed:", err);
+    document.getElementById('test-output').innerHTML += `<div class="fail" style="margin-top: 20px;">Fatal Execution Error: ${err.message}</div>`;
 });
