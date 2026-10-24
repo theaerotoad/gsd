@@ -106,6 +106,14 @@ def init_db():
             cursor.execute("ALTER TABLE labels ADD COLUMN item_order INTEGER DEFAULT 0")
             conn.commit()
 
+        # Phase 4 Migration: LWW Resolution
+        cursor.execute("SELECT count(*) FROM pragma_table_info('items') WHERE name='updated_at'")
+        if cursor.fetchone()[0] == 0:
+            print("Migrating: Adding updated_at for Last-Write-Wins (LWW)")
+            cursor.execute("ALTER TABLE items ADD COLUMN updated_at TEXT")
+            cursor.execute("UPDATE items SET updated_at = created_at")
+            conn.commit()
+
     except Exception as e:
         print(f"Migration error: {e}")
     
@@ -280,6 +288,19 @@ def process_commands(conn, commands, user_id):
                 processed_ids.append(cmd_uuid)
                 continue
             
+            # --- SIMPLE LAST-WRITE-WINS (LWW) ---
+            cmd_time = cmd.get('created_at')
+            if cmd_type.startswith('item_') and cmd_type != 'item_add' and cmd_time:
+                item_id = args.get('id')
+                if item_id:
+                    cursor.execute("SELECT updated_at FROM items WHERE id = ?", (item_id,))
+                    existing = cursor.fetchone()
+                    if existing and existing['updated_at'] and cmd_time < existing['updated_at']:
+                        # Stale update detected! Skip processing to protect newer data.
+                        cursor.execute("INSERT INTO transaction_log (cmd_uuid, table_affected, row_id, operation) VALUES (?, 'items', ?, 'SKIP_STALE')", (cmd_uuid, item_id))
+                        processed_ids.append(cmd_uuid)
+                        continue
+
             # --- ITEM COMMANDS ---
             if cmd_type == 'item_add':
                 item_id = args.get('id', temp_id)
@@ -287,12 +308,12 @@ def process_commands(conn, commands, user_id):
                     INSERT OR IGNORE INTO items (
                         id, content, project_id, section_id, parent_id, child_order,
                         priority, due_date, due_string, rrule,
-                        checked, is_deleted, is_archived, added_by_uid, created_at
+                        checked, is_deleted, is_archived, added_by_uid, created_at, updated_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, CURRENT_TIMESTAMP)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, CURRENT_TIMESTAMP, ?)
                 """, (item_id, args.get('content'), args.get('project_id'), args.get('section_id'), 
                       args.get('parent_id'), args.get('child_order', 0), args.get('priority', 4), 
-                      args.get('due_date'), args.get('due_string'), args.get('rrule'), user_id))
+                      args.get('due_date'), args.get('due_string'), args.get('rrule'), user_id, cmd_time))
                 
                 for lbl_id in args.get('label_ids', []):
                     cursor.execute("INSERT OR IGNORE INTO item_labels (item_id, label_id) VALUES (?, ?)", (item_id, lbl_id))
@@ -310,6 +331,8 @@ def process_commands(conn, commands, user_id):
                         params.append(args[f])
                 
                 if updates and item_id:
+                    updates.append("updated_at = ?")
+                    params.append(cmd_time or datetime.datetime.utcnow().isoformat())
                     params.append(item_id)
                     cursor.execute(f"UPDATE items SET {', '.join(updates)} WHERE id = ?", params)
                 
@@ -323,22 +346,22 @@ def process_commands(conn, commands, user_id):
             elif cmd_type == 'item_complete':
                 item_id = args.get('id')
                 completed_at = datetime.datetime.utcnow().isoformat()
-                cursor.execute("UPDATE items SET checked = 1, completed_at = ? WHERE id = ?", (completed_at, item_id))
+                cursor.execute("UPDATE items SET checked = 1, completed_at = ?, updated_at = ? WHERE id = ?", (completed_at, cmd_time, item_id))
                 cursor.execute("INSERT INTO transaction_log (cmd_uuid, table_affected, row_id, operation) VALUES (?, 'items', ?, 'UPDATE')", (cmd_uuid, item_id))
 
             elif cmd_type == 'item_uncomplete':
                 item_id = args.get('id')
-                cursor.execute("UPDATE items SET checked = 0, completed_at = NULL WHERE id = ?", (item_id,))
+                cursor.execute("UPDATE items SET checked = 0, completed_at = NULL, updated_at = ? WHERE id = ?", (cmd_time, item_id))
                 cursor.execute("INSERT INTO transaction_log (cmd_uuid, table_affected, row_id, operation) VALUES (?, 'items', ?, 'UPDATE')", (cmd_uuid, item_id))
 
             elif cmd_type == 'item_delete':
                 item_id = args.get('id')
-                cursor.execute("UPDATE items SET is_deleted = 1 WHERE id = ?", (item_id,))
+                cursor.execute("UPDATE items SET is_deleted = 1, updated_at = ? WHERE id = ?", (cmd_time, item_id))
                 cursor.execute("INSERT INTO transaction_log (cmd_uuid, table_affected, row_id, operation) VALUES (?, 'items', ?, 'DELETE')", (cmd_uuid, item_id))
 
             elif cmd_type == 'item_archive':
                 item_id = args.get('id')
-                cursor.execute("UPDATE items SET is_archived = 1 WHERE id = ?", (item_id,))
+                cursor.execute("UPDATE items SET is_archived = 1, updated_at = ? WHERE id = ?", (cmd_time, item_id))
                 cursor.execute("INSERT INTO transaction_log (cmd_uuid, table_affected, row_id, operation) VALUES (?, 'items', ?, 'UPDATE')", (cmd_uuid, item_id))
 
             # --- PROJECT COMMANDS ---

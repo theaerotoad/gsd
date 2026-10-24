@@ -87,8 +87,12 @@ class SyncEngine extends EventTarget {
         this.eventSource.onopen = () => {
             this.log("SSE Connected.");
             this.backoffDelay = 1000; // Reset backoff on success
-            // If we were reconnecting, trigger a sync just in case we missed something
-            this.pushSync();
+            
+            // Reconnect Jitter: Delay the initial push by 0-2500ms to prevent 
+            // a "Thundering Herd" SQLite lock when the server restarts
+            const jitterMs = Math.floor(Math.random() * 2500);
+            setTimeout(() => this.pushSync(), jitterMs);
+            
             this.dispatchEvent(new CustomEvent('status-change', { detail: { status: 'sse-connected' } }));
         };
 

@@ -104,6 +104,12 @@ class DBLocal extends EventTarget {
                  await this.exec("ALTER TABLE items ADD COLUMN is_archived INTEGER DEFAULT 0");
             }
 
+            const iUpd = await this.queryOne("SELECT count(*) as c FROM pragma_table_info('items') WHERE name='updated_at'");
+            if (iUpd && iUpd.c === 0) {
+                 this.log("Migrating: Adding updated_at for LWW");
+                 await this.exec("ALTER TABLE items ADD COLUMN updated_at TEXT");
+            }
+
             // Phase 3: Saved Filters
             const fTable = await this.queryOne("SELECT count(*) as c FROM sqlite_master WHERE type='table' AND name='saved_filters'");
             if (!fTable || fTable.c === 0) {
