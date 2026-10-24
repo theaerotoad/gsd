@@ -197,6 +197,8 @@ class QueryCompiler {
     generateSQL(ast) {
         let params = [];
         
+        const wild = (str) => str ? str.replace(/\*/g, '%') : '';
+
         const visit = (node) => {
             if (node.type === 'AND') return `(${visit(node.left)} AND ${visit(node.right)})`;
             if (node.type === 'OR') return `(${visit(node.left)} OR ${visit(node.right)})`;
@@ -206,7 +208,6 @@ class QueryCompiler {
 
         const compilePredicate = (token) => {
             const val = token.value;
-            const wild = (str) => str.replace(/\*/g, '%');
 
             switch (token.type) {
                 case 'PROJECT':
