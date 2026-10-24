@@ -39,11 +39,17 @@ export async function runSuite(suiteName, tests) {
         } catch (err) {
             el.className = 'fail';
             el.textContent = `✗ ${testName}`;
-            
+
             const details = document.createElement('div');
             details.className = 'details';
-            details.textContent = err.stack || err.message;
-            
+
+            // Polyfill for browsers (like Firefox/Safari) that omit the error message from the stack
+            let errorText = err.stack || err.message || String(err);
+            if (err.message && !errorText.includes(err.message)) {
+                errorText = `${err.name || 'Error'}: ${err.message}\n${errorText}`;
+            }
+            details.textContent = errorText;
+
             output.appendChild(el);
             output.appendChild(details);
             totalFailed++;
@@ -52,6 +58,32 @@ export async function runSuite(suiteName, tests) {
         output.appendChild(el);
     }
 }
+
+document.getElementById('btn-copy')?.addEventListener('click', async () => {
+    let report = "# Test Run Report\n";
+    for (const child of output.children) {
+        if (child.className === 'suite') report += `\n## ${child.textContent}\n`;
+        else if (child.className === 'pass') report += `✅ ${child.textContent.replace('✓ ', '')}\n`;
+        else if (child.className === 'fail') report += `❌ ${child.textContent.replace('✗ ', '')}\n`;
+        else if (child.className === 'details') report += `\`\`\`text\n${child.textContent}\n\`\`\`\n`;
+        else if (child.className === 'summary') report += `\n**${child.textContent}**\n`;
+    }
+    
+    try {
+        await navigator.clipboard.writeText(report);
+        const btn = document.getElementById('btn-copy');
+        const orig = btn.textContent;
+        btn.textContent = 'Copied!';
+        btn.style.background = '#10b981'; // Success green
+        setTimeout(() => {
+            btn.textContent = orig;
+            btn.style.background = '';
+        }, 2000);
+    } catch (e) {
+        console.error("Clipboard write failed:", e);
+        alert("Failed to copy. See console for details.");
+    }
+});
 
 export function finishTests() {
     const summary = document.createElement('div');
