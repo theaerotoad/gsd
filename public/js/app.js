@@ -21,6 +21,10 @@ const App = {
     // Auto-Scroll State
     pendingScrollToId: null,
 
+    // Sync Tracking
+    lastSyncTime: null,
+    lastUpdateTime: null,
+
     async init() {
         this.setupGlobalLogging(); 
         this.initTheme();
@@ -153,6 +157,9 @@ const App = {
             await this.refreshTasks();
             
             syncEngine.addEventListener('database-updated', async () => {
+                 this.lastUpdateTime = new Date();
+                 this.updateSyncTooltip();
+                 this.triggerSyncFlash();
                  await Sidebar.render(); 
                  await nlpProcessor.refresh();
                  await this.refreshTasks();
@@ -544,14 +551,49 @@ const App = {
     setupSyncStatusListeners() {
         dbLocal.addEventListener('initializing', () => this.updateSyncUI('initializing'));
         syncEngine.addEventListener('hydrating', () => this.updateSyncUI('hydrating'));
-        syncEngine.addEventListener('status-change', (e) => this.updateSyncUI(e.detail.status));
+        syncEngine.addEventListener('status-change', (e) => {
+            if (['sse-connected', 'online', 'syncing'].includes(e.detail.status)) {
+                this.lastSyncTime = new Date();
+                this.updateSyncTooltip();
+            }
+            this.updateSyncUI(e.detail.status);
+        });
+        syncEngine.addEventListener('sync-success', () => {
+            this.lastSyncTime = new Date();
+            this.updateSyncTooltip();
+            this.triggerSyncFlash();
+        });
+    },
+
+    triggerSyncFlash() {
+        const dot = document.getElementById('connection-status');
+        if (!dot) return;
+        
+        // Add a temporary subtle glowing effect
+        dot.classList.add('ring-4', 'ring-green-400', 'ring-opacity-50', 'scale-150');
+        
+        if (this.syncFlashTimer) clearTimeout(this.syncFlashTimer);
+        this.syncFlashTimer = setTimeout(() => {
+            dot.classList.remove('ring-4', 'ring-green-400', 'ring-opacity-50', 'scale-150');
+        }, 400);
+    },
+
+    updateSyncTooltip() {
+        const area = document.getElementById('status-area');
+        if (!area) return;
+        const formatTime = (d) => d ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : 'Never';
+        area.title = `Last Connected: ${formatTime(this.lastSyncTime)}\nLast Data Change: ${formatTime(this.lastUpdateTime)}\n\n(Tap to force reconnect)`;
     },
 
     updateSyncUI(status) {
         const dot = document.getElementById('connection-status');
         if(!dot) return;
 
+        // Preserve ring/scale classes if an animation is actively running
+        const isFlashing = dot.classList.contains('scale-150');
+
         dot.className = "w-2.5 h-2.5 rounded-full transition-all duration-300";
+        if (isFlashing) dot.classList.add('ring-4', 'ring-green-400', 'ring-opacity-50', 'scale-150');
 
         switch (status) {
             case 'initializing': dot.classList.add('bg-gray-400'); break;
