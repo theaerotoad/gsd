@@ -540,7 +540,10 @@ class UIRenderer {
         if(placeholder) placeholder.remove();
         ul.appendChild(srcEl);
         this.clearFeedback();
-        this.finalizeMove(this.dragState.srcId, ul.dataset.parentId, 0, ul.dataset.projectId, ul);
+        
+        let projContainer = ul.closest('[data-project-id]');
+        let projId = projContainer ? projContainer.dataset.projectId : null;
+        this.finalizeMove(this.dragState.srcId, ul.dataset.parentId || null, 0, projId, ul);
     }
 
     async handleDrop(e, targetRow, targetTask, targetLi) {
@@ -550,24 +553,31 @@ class UIRenderer {
         if (!this.dragState) return;
         const { srcEl, position } = this.dragState;
 
+        let newParentId = null;
+        let newProjectId = null;
+
         if (position === 'before') {
             targetLi.parentNode.insertBefore(srcEl, targetLi);
+            newParentId = targetTask.parent_id || null;
+            newProjectId = targetTask.project_id || null;
         } else if (position === 'after') {
             targetLi.parentNode.insertBefore(srcEl, targetLi.nextSibling);
+            newParentId = targetTask.parent_id || null;
+            newProjectId = targetTask.project_id || null;
         } else if (position === 'child') {
             let ul = targetLi.querySelector('ul');
             if (!ul) {
                 ul = document.createElement('ul');
                 ul.className = "pl-8 border-l-2 border-gray-100 dark:border-gray-800 ml-3.5 flex flex-col";
-                ul.dataset.projectId = targetTask.project_id || ""; 
-                ul.dataset.parentId = targetTask.id;
                 targetLi.appendChild(ul);
             }
             ul.appendChild(srcEl);
+            newParentId = targetTask.id;
+            newProjectId = targetTask.project_id || null;
         }
 
         const newParentUl = srcEl.parentNode;
-        await this.finalizeMove(this.dragState.srcId, newParentUl.dataset.parentId || null, 0, newParentUl.dataset.projectId || null, newParentUl);
+        await this.finalizeMove(this.dragState.srcId, newParentId, 0, newProjectId, newParentUl);
     }
 
     async finalizeMove(srcId, newParentId, orderIgnored, newProjectId, ul) {
@@ -664,28 +674,36 @@ class UIRenderer {
         if(this.touchState.originRow) this.touchState.originRow.classList.remove('opacity-40');
         
         if(this.touchState.currentTargetRow && this.touchState.dropPos) {
-             const targetLi = this.touchState.currentTargetRow.parentElement;
+             const targetRow = this.touchState.currentTargetRow;
+             const targetLi = targetRow.parentElement;
              const srcLi = this.touchState.originRow;
              const pos = this.touchState.dropPos;
+             
+             let newParentId = null;
+             let newProjectId = null;
 
              if (pos === 'before') {
                  targetLi.parentNode.insertBefore(srcLi, targetLi);
+                 newParentId = targetLi.dataset.parentId || null;
+                 newProjectId = targetRow.dataset.projectId || null;
              } else if (pos === 'after') {
                  targetLi.parentNode.insertBefore(srcLi, targetLi.nextSibling);
+                 newParentId = targetLi.dataset.parentId || null;
+                 newProjectId = targetRow.dataset.projectId || null;
              } else if (pos === 'child') {
                  let ul = targetLi.querySelector('ul');
                  if (!ul) {
                      ul = document.createElement('ul');
                      ul.className = "pl-8 border-l-2 border-gray-100 dark:border-gray-800 ml-3.5 flex flex-col";
-                     ul.dataset.projectId = this.touchState.currentTargetRow.dataset.projectId || "";
-                     ul.dataset.parentId = this.touchState.currentTargetRow.dataset.id;
                      targetLi.appendChild(ul);
                  }
                  ul.appendChild(srcLi);
+                 newParentId = targetRow.dataset.id;
+                 newProjectId = targetRow.dataset.projectId || null;
              }
              
              const finalUl = srcLi.parentNode;
-             await this.finalizeMove(this.touchState.srcId, finalUl.dataset.parentId || null, 0, finalUl.dataset.projectId, finalUl);
+             await this.finalizeMove(this.touchState.srcId, newParentId, 0, newProjectId, finalUl);
         }
         this.touchState.isDragging = false;
         this.touchState.currentTargetRow = null;
