@@ -440,6 +440,7 @@ class SyncEngine extends EventTarget {
             }
 
             let changed = false;
+            let upsertErrors = 0;
             
             // Safer Upsert that doesn't blindly trust server schema
             const upsert = async (table, data) => {
@@ -461,6 +462,7 @@ class SyncEngine extends EventTarget {
                     const holders = Object.keys(data).map(()=>'?').join(',');
                     await dbLocal.run(`INSERT OR REPLACE INTO ${table} (${cols}) VALUES (${holders})`, Object.values(data));
                 } catch (sqlErr) {
+                    upsertErrors++;
                     console.error(`Upsert Failed for ${table}. Likely schema mismatch.`, sqlErr, data);
                     // Swallow error so other items continue processing
                 }
@@ -490,20 +492,38 @@ class SyncEngine extends EventTarget {
                 }
             }
 
-            if (res.sync_token > this.syncToken) {
+            if (res.sync_token > this.syncToken && upsertErrors === 0) {
                 this.syncToken = res.sync_token;
                 try { localStorage.setItem('sync_token', this.syncToken); } catch(e){}
+            } else if (upsertErrors > 0) {
+                this.log(`Skipping token update due to ${upsertErrors} upsert errors.`);
             }
 
             if (changed) {
                 this.dispatchEvent(new CustomEvent('database-updated'));
             }
 
-            // Restore status to connected/idle unless we went offline
-            if (this.eventSource && this.eventSource.readyState === 1) {
+            // Parity Check (Detect high-watermark desyncs)
+            let isDesynced = false;
+            if (res.server_item_count !== undefined && upsertErrors === 0) {
+                const pendingCheck = await dbLocal.queryOne("SELECT count(*) as c FROM sync_queue WHERE status='pending'");
+                if (pendingCheck && pendingCheck.c === 0) {
+                    const localCount = await dbLocal.queryOne("SELECT count(*) as c FROM items WHERE is_deleted=0 AND is_archived=0");
+                    if (localCount && localCount.c !== res.server_item_count) {
+                        this.log(`DESYNC DETECTED: Server has ${res.server_item_count} active items, local has ${localCount.c}`);
+                        isDesynced = true;
+                    }
+                }
+            }
+
+            // Restore status
+            if (isDesynced) {
+                this.dispatchEvent(new CustomEvent('status-change', { detail: { status: 'desync' } }));
+            } else if (this.eventSource && this.eventSource.readyState === 1) {
                 this.dispatchEvent(new CustomEvent('status-change', { detail: { status: 'sse-connected' } }));
+                this.dispatchEvent(new CustomEvent('sync-success'));
             } else {
-                 this.dispatchEvent(new CustomEvent('sync-success'));
+                this.dispatchEvent(new CustomEvent('sync-success'));
             }
             
             // If we hit our 50 item batch limit, we automatically need another push

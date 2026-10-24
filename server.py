@@ -538,10 +538,26 @@ def get_delta(conn, client_token, user_id):
                     f_dict['type'] = 'saved_filter'
                     updates.append(f_dict)
 
+    # Calculate exact active item parity count for this user
+    params = [user_id]
+    proj_clause = ""
+    if allowed_projects:
+        proj_placeholders = ','.join(['?'] * len(allowed_projects))
+        proj_clause = f"OR project_id IN ({proj_placeholders})"
+        params.extend(list(allowed_projects))
+        
+    cursor.execute(f"""
+        SELECT count(id) FROM items 
+        WHERE is_deleted = 0 AND is_archived = 0 
+        AND (added_by_uid = ? {proj_clause})
+    """, params)
+    server_item_count = cursor.fetchone()[0]
+
     return {
         "sync_token": server_token,
         "updates": updates,
-        "deletes": deletes
+        "deletes": deletes,
+        "server_item_count": server_item_count
     }
 
 # --- MAIN ---

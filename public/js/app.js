@@ -562,14 +562,17 @@ const App = {
         dbLocal.addEventListener('initializing', () => this.updateSyncUI('initializing'));
         syncEngine.addEventListener('hydrating', () => this.updateSyncUI('hydrating'));
         syncEngine.addEventListener('status-change', (e) => {
-            if (['sse-connected', 'online', 'syncing'].includes(e.detail.status)) {
+            if (e.detail.status === 'desync') this.isDesynced = true;
+            else if (['sse-connected', 'online', 'syncing'].includes(e.detail.status)) {
                 this.lastSyncTime = new Date();
-                this.updateSyncTooltip();
+                this.isDesynced = false;
             }
+            this.updateSyncTooltip();
             this.updateSyncUI(e.detail.status);
         });
         syncEngine.addEventListener('sync-success', () => {
             this.lastSyncTime = new Date();
+            this.isDesynced = false;
             this.updateSyncTooltip();
             this.triggerSyncFlash();
         });
@@ -592,7 +595,12 @@ const App = {
         const area = document.getElementById('status-area');
         if (!area) return;
         const formatTime = (d) => d ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : 'Never';
-        area.title = `Last Connected: ${formatTime(this.lastSyncTime)}\nLast Data Change: ${formatTime(this.lastUpdateTime)}\n\n(Tap to force reconnect)`;
+        
+        if (this.isDesynced) {
+            area.title = `⚠️ DESYNC DETECTED\nServer and local item counts do not match.\nPlease go to Settings > Force Full Rebuild.`;
+        } else {
+            area.title = `Last Connected: ${formatTime(this.lastSyncTime)}\nLast Data Change: ${formatTime(this.lastUpdateTime)}\n\n(Tap to force reconnect)`;
+        }
     },
 
     updateSyncUI(status) {
@@ -606,6 +614,7 @@ const App = {
         if (isFlashing) dot.classList.add('ring-4', 'ring-green-400', 'ring-opacity-50', 'scale-150');
 
         switch (status) {
+            case 'desync': dot.classList.add('bg-red-500', 'animate-pulse'); break;
             case 'initializing': dot.classList.add('bg-gray-400'); break;
             case 'hydrating':
             case 'syncing': dot.classList.add('bg-green-500', 'animate-pulse'); break;
