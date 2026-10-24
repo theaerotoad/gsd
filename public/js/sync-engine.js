@@ -8,7 +8,12 @@ class SyncEngine extends EventTarget {
         this.isSyncing = false;
         this.pendingPush = false;
         this.networkStatus = navigator.onLine ? 'online' : 'offline';
-        this.syncToken = parseInt(localStorage.getItem('sync_token') || '0');
+        try {
+            this.syncToken = parseInt(localStorage.getItem('sync_token') || '0');
+        } catch (e) {
+            console.warn("localStorage read failed", e);
+            this.syncToken = 0;
+        }
         
         // SSE & Backoff State
         this.eventSource = null;
@@ -18,6 +23,14 @@ class SyncEngine extends EventTarget {
         
         window.addEventListener('online', () => this.handleNetworkChange(true));
         window.addEventListener('offline', () => this.handleNetworkChange(false));
+        window.addEventListener('storage', (e) => {
+            if (e.key === 'sync_token') {
+                const newToken = parseInt(e.newValue || '0');
+                if (newToken > this.syncToken) {
+                    this.syncToken = newToken;
+                }
+            }
+        });
     }
 
     log(msg) { 
@@ -32,7 +45,7 @@ class SyncEngine extends EventTarget {
             if ((dbLocal.isEphemeral || itemCount === 0) && this.syncToken > 0) {
                 this.log("Detected empty/ephemeral DB with high token. Resetting to 0 (Full Sync).");
                 this.syncToken = 0;
-                localStorage.setItem('sync_token', '0');
+                try { localStorage.setItem('sync_token', '0'); } catch(e){}
             }
             
             // Initial Sync (Soft Fail)
@@ -409,6 +422,15 @@ class SyncEngine extends EventTarget {
             // Safer Upsert that doesn't blindly trust server schema
             const upsert = async (table, data) => {
                 try {
+                    // Skip upsert if we have pending local changes for this entity
+                    if (data.id) {
+                        const pending = await dbLocal.query("SELECT count(*) as c FROM sync_queue WHERE status='pending' AND (payload LIKE ? OR payload LIKE ?)", [`%"id":"${data.id}"%`, `%"temp_id":"${data.id}"%`]);
+                        if (pending && pending.length > 0 && pending[0].c > 0) {
+                            this.log(`Skipping upsert for ${data.id} - pending local changes exist.`);
+                            return;
+                        }
+                    }
+
                     // Strip server-only tracking columns that break local SQLite
                     delete data.added_by_uid;
                     delete data.section_id;
@@ -448,7 +470,7 @@ class SyncEngine extends EventTarget {
 
             if (res.sync_token > this.syncToken) {
                 this.syncToken = res.sync_token;
-                localStorage.setItem('sync_token', this.syncToken);
+                try { localStorage.setItem('sync_token', this.syncToken); } catch(e){}
             }
 
             if (changed) {

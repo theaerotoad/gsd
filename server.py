@@ -504,6 +504,10 @@ def get_delta(conn, client_token, user_id):
                         i_dict['label_ids'] = [r['label_id'] for r in cursor.fetchall()]
                         i_dict['type'] = 'item'
                         updates.append(i_dict)
+                    else:
+                        deletes.append({"id": row_id, "table": table})
+                else:
+                    deletes.append({"id": row_id, "table": table})
 
             elif table == 'projects':
                 if row_id in allowed_projects:
@@ -513,6 +517,10 @@ def get_delta(conn, client_token, user_id):
                         p_dict = dict(proj)
                         p_dict['type'] = 'project'
                         updates.append(p_dict)
+                    else:
+                        deletes.append({"id": row_id, "table": table})
+                else:
+                    deletes.append({"id": row_id, "table": table})
 
             elif table == 'labels':
                 cursor.execute("SELECT * FROM labels WHERE id = ?", (row_id,))
