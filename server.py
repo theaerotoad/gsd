@@ -152,10 +152,13 @@ def get_schema():
 @app.route('/api/login', methods=['POST'])
 def login():
     data = request.get_json()
-    username = data.get('username')
+    raw_username = data.get('username')
 
-    if not username:
+    if not raw_username:
         return jsonify({"error": "Username required"}), 400
+        
+    # Normalize username to prevent duplicate user_ids from case typos (e.g. "Todd" vs "todd")
+    username = raw_username.strip().lower()
 
     conn = get_db_connection()
     cursor = conn.cursor()

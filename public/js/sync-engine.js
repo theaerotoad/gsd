@@ -458,9 +458,18 @@ class SyncEngine extends EventTarget {
                         }
                     }
 
-                    // Strip server-only tracking columns that break local SQLite
+                    // Strip server-only tracking columns
                     delete data.added_by_uid;
                     delete data.section_id;
+                    
+                    // Dynamically filter data against actual local schema to prevent crashes
+                    const tableInfo = await dbLocal.query(`PRAGMA table_info(${table})`);
+                    const validCols = tableInfo.map(c => c.name);
+                    for (const k of Object.keys(data)) {
+                        if (!validCols.includes(k)) {
+                            delete data[k];
+                        }
+                    }
                     
                     const cols = Object.keys(data).join(',');
                     const holders = Object.keys(data).map(()=>'?').join(',');
