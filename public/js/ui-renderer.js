@@ -534,7 +534,7 @@ class UIRenderer {
 
     handleEmptyListDrop(e, ul) {
         e.preventDefault();
-        if(!this.dragState) return;
+        if(!this.dragState || this.dragState.position !== 'empty_list') return;
         const { srcEl } = this.dragState;
         const placeholder = ul.querySelector('.list-placeholder');
         if(placeholder) placeholder.remove();
@@ -550,7 +550,12 @@ class UIRenderer {
         e.preventDefault();
         e.stopPropagation();
         this.clearFeedback();
-        if (!this.dragState) return;
+        
+        // Abort if dropped on an invalid target (e.g. itself, its own child, or outside a valid drop zone)
+        if (!this.dragState || this.dragState.targetId !== targetTask.id || !this.dragState.position) {
+            return;
+        }
+        
         const { srcEl, position } = this.dragState;
 
         let newParentId = null;
