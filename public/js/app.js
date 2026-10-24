@@ -463,6 +463,16 @@ const App = {
             document.getElementById('settings-modal').classList.add('hidden');
         };
         
+        const btnForceSync = document.getElementById('btn-force-sync');
+        if (btnForceSync) {
+            btnForceSync.onclick = () => {
+                document.getElementById('settings-modal').classList.add('hidden');
+                Managers.showConfirm("Rebuild local database from the server? Unsaved offline changes will be lost.", async () => {
+                    await syncEngine.resetAndHydrate();
+                });
+            };
+        }
+        
         const fileInput = document.getElementById('import-file-input');
         document.getElementById('btn-import').onclick = () => fileInput.click();
         fileInput.onchange = (e) => {

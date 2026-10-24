@@ -370,6 +370,28 @@ class SyncEngine extends EventTarget {
         } catch(e) { console.error("Optimistic error", e); }
     }
 
+    async resetAndHydrate() {
+        this.log("Initiating Force Full Sync (Wipe & Hydrate)...");
+        
+        // Wipe local tables
+        await dbLocal.run("DELETE FROM items");
+        await dbLocal.run("DELETE FROM projects");
+        await dbLocal.run("DELETE FROM labels");
+        await dbLocal.run("DELETE FROM item_labels");
+        await dbLocal.run("DELETE FROM saved_filters");
+        await dbLocal.run("DELETE FROM sync_queue");
+        
+        // Reset Token
+        this.syncToken = 0;
+        try { localStorage.setItem('sync_token', '0'); } catch(e){}
+        
+        // Re-seed default inbox
+        await dbLocal.seedData();
+
+        // Trigger sync
+        this.pushSync();
+    }
+
     async pushSync() {
         if (this.isSyncing) {
             this.pendingPush = true; // Queue a follow-up push
