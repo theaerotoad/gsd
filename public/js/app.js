@@ -565,16 +565,17 @@ const App = {
             if (e.detail.status === 'desync') this.isDesynced = true;
             else if (['sse-connected', 'online', 'syncing'].includes(e.detail.status)) {
                 this.lastSyncTime = new Date();
-                this.isDesynced = false;
+                // Explicitly NOT clearing isDesynced here, so the warning persists until a rebuild
             }
             this.updateSyncTooltip();
             this.updateSyncUI(e.detail.status);
         });
         syncEngine.addEventListener('sync-success', () => {
             this.lastSyncTime = new Date();
-            this.isDesynced = false;
+            this.isDesynced = false; // Only clear on a 100% successful parity check
             this.updateSyncTooltip();
             this.triggerSyncFlash();
+            this.updateSyncUI('sse-connected');
         });
     },
 
@@ -613,8 +614,13 @@ const App = {
         dot.className = "w-2.5 h-2.5 rounded-full transition-all duration-300";
         if (isFlashing) dot.classList.add('ring-4', 'ring-green-400', 'ring-opacity-50', 'scale-150');
 
+        // Hard lock the red indicator if we are in a desync state
+        if (this.isDesynced) {
+            dot.classList.add('bg-red-500', 'animate-pulse');
+            return;
+        }
+
         switch (status) {
-            case 'desync': dot.classList.add('bg-red-500', 'animate-pulse'); break;
             case 'initializing': dot.classList.add('bg-gray-400'); break;
             case 'hydrating':
             case 'syncing': dot.classList.add('bg-green-500', 'animate-pulse'); break;

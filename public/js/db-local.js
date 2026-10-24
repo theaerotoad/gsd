@@ -156,8 +156,22 @@ class DBLocal extends EventTarget {
         await this.exec("INSERT OR IGNORE INTO projects (id, name, color, inbox_project, added_by_uid, is_deleted) VALUES (?, 'Inbox', 48, 1, ?, 0)", 
             [CONFIG.INBOX_PROJECT_ID, uid]);
 
-        // 2. Migration: Move orphans to Inbox
-        await this.exec(`UPDATE items SET project_id = ? WHERE project_id IS NULL AND is_deleted = 0`, [CONFIG.INBOX_PROJECT_ID]);
+        // 2. Migration: Move orphans to Inbox and inform the server
+        const orphans = await this.query("SELECT id FROM items WHERE project_id IS NULL AND is_deleted = 0");
+        if (orphans.length > 0) {
+            for (const o of orphans) {
+                const uuidStr = 'mig-' + Date.now() + Math.floor(Math.random()*1000);
+                const payload = {
+                    type: 'item_update',
+                    uuid: uuidStr,
+                    temp_id: o.id,
+                    args: { id: o.id, project_id: CONFIG.INBOX_PROJECT_ID },
+                    created_at: new Date().toISOString()
+                };
+                await this.exec("INSERT INTO sync_queue (uuid, command_type, payload, status) VALUES (?, ?, ?, 'pending')", [uuidStr, 'item_update', JSON.stringify(payload)]);
+                await this.exec(`UPDATE items SET project_id = ? WHERE id = ?`, [CONFIG.INBOX_PROJECT_ID, o.id]);
+            }
+        }
 
         // 3. Default Data (if empty)
         const pCount = await this.queryOne("SELECT count(*) as c FROM projects WHERE is_deleted = 0 AND inbox_project = 0");
