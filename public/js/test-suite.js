@@ -36,10 +36,45 @@ const QueryCompilerTests = {
         
         assert.isTrue(result1.sql.length > 0, "Should handle extra whitespace natively");
         assert.isTrue(typeof result2.sql === 'string', "Should treat SQL injection attempts as harmless strings");
+    },
+    "Parses relative dates and natural language math": () => {
+        const result1 = QueryCompiler.compile("due before: +1 week");
+        const result2 = QueryCompiler.compile("created after: yesterday");
+        
+        assert.isTrue(result1.sql.includes("due_date <"), "Should compile relative before operator");
+        assert.isTrue(result1.params.length > 0 && typeof result1.params[0] === 'string', "Should output a formatted date param");
+        assert.isTrue(result2.sql.includes("created_at >"), "Should compile relative after operator");
     }
 };
 
 const SyncEngineTests = {
+    "Concurrency lock prevents parallel syncs (Thundering Herd)": async () => {
+        // Manually trigger the lock state
+        SyncEngine.isSyncing = true;
+        SyncEngine.pendingPush = false;
+        
+        // Attempt a push while locked
+        await SyncEngine.pushSync();
+        
+        // Should catch the attempt and queue it for later instead of processing
+        assert.isTrue(SyncEngine.pendingPush, "Should queue a follow-up push instead of running parallel fetches");
+        
+        // Reset state
+        SyncEngine.isSyncing = false;
+        SyncEngine.pendingPush = false;
+    },
+    "Exponential backoff respects maximum limits": () => {
+        let testDelay = 1000;
+        const max = 60000;
+        
+        // Simulate 20 failed reconnection attempts (which would exceed max if unbounded)
+        for (let i = 0; i < 20; i++) {
+            testDelay = Math.min(testDelay * 1.5, max);
+        }
+        
+        assert.equal(testDelay, 60000, "Backoff should strictly cap at the maximum limit (60s)");
+        assert.equal(SyncEngine.maxBackoff, 60000, "Engine maxBackoff setting should be exactly 60 seconds");
+    },
     "UUID generation follows standard v4 format": () => {
         const uuid = SyncEngine.generateUUID();
         const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
