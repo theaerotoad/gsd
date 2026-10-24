@@ -1,5 +1,5 @@
 import { runSuite, assert, finishTests } from './test-runner.js';
-import { QueryCompiler } from './query-compiler.js';
+import QueryCompiler from './query-compiler.js';
 
 // --- DEFINE SUITES ---
 
