@@ -247,12 +247,12 @@ class UIRenderer {
         if (!targetDateStr) return null;
 
         const parts = targetDateStr.split('T')[0].split('-');
-        const due = new Date(parts[0], parts[1] - 1, parts[2]); 
+        const targetDate = new Date(parts[0], parts[1] - 1, parts[2]); 
         
         const today = new Date();
         today.setHours(0, 0, 0, 0); 
         
-        const diffMs = due - today;
+        const diffMs = targetDate - today;
         const diffDays = Math.round(diffMs / (1000 * 60 * 60 * 24));
         const absDays = Math.abs(diffDays);
 
@@ -260,7 +260,24 @@ class UIRenderer {
             let text = targetDateStr.split('T')[0];
             if (diffDays === 0) text = "Today";
             else if (diffDays === -1) text = "Yesterday";
-            else if (diffDays > -7 && diffDays < 0) text = due.toLocaleDateString('en-US', { weekday: 'short' });
+            else if (diffDays > -7 && diffDays < 0) text = targetDate.toLocaleDateString('en-US', { weekday: 'short' });
+            
+            text = "Done " + text;
+            
+            // Calculate early/late difference if the task originally had a due date
+            if (dateStr && completedDateStr) {
+                const dueParts = dateStr.split('T')[0].split('-');
+                const dueDate = new Date(dueParts[0], dueParts[1] - 1, dueParts[2]);
+                const dueDiffMs = dueDate - targetDate;
+                const dueDiffDays = Math.round(dueDiffMs / (1000 * 60 * 60 * 24));
+                
+                if (dueDiffDays < 0) {
+                    text += ` (${dueDiffDays})`; // e.g. (-3) for 3 days late
+                } else if (dueDiffDays > 0) {
+                    text += ` (+${dueDiffDays})`; // e.g. (+3) for 3 days early
+                }
+            }
+            
             return { text: text, color: 'text-gray-400' };
         }
 
