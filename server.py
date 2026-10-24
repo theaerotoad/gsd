@@ -469,11 +469,11 @@ def get_delta(conn, client_token, user_id):
     updates = []
     deletes = []
     
-    if client_token < server_token:
-        # Get allowed projects (Collaborator list)
-        cursor.execute("SELECT project_id FROM collaborators WHERE user_id = ?", (user_id,))
-        allowed_projects = set([r['project_id'] for r in cursor.fetchall()])
+    # Always fetch allowed projects (Collaborator list) for both delta and parity checks
+    cursor.execute("SELECT project_id FROM collaborators WHERE user_id = ?", (user_id,))
+    allowed_projects = set([r['project_id'] for r in cursor.fetchall()])
 
+    if client_token < server_token:
         cursor.execute("""
             SELECT row_id, table_affected, MAX(id) as last_log_id, operation
             FROM transaction_log 
