@@ -19,8 +19,10 @@ class QueryCompiler {
     compile(query) {
         if (!query || !query.trim()) return { sql: "1=1", params: [], orderBy: null };
 
-        // Pre-processing: Handle "no priority" alias
+        // Pre-processing
         query = query.replace(/no priority/gi, 'p4');
+        query = query.replace(/\bAND\b/gi, '&').replace(/\bOR\b/gi, '|');
+        query = query.replace(/(^|\s)-(?=\S)/g, '$1!'); // Negative '-' to '!'
 
         // Extract Sort Directives
         // Regex looks for "asc:word" or "desc:word"
@@ -104,7 +106,7 @@ class QueryCompiler {
 
             // Key:Value pairs (e.g., "due before: today")
             const substr = input.slice(cursor);
-            const keyMatch = substr.match(/^(due before:|due after:|due on:|due:|date before:|date after:|date:|created before:|created after:|created:|assigned to:|added by:|assigned by:|search:)/i);
+            const keyMatch = substr.match(/^(priority:|project:|label:|section:|due before:|due after:|due on:|due:|date before:|date after:|date:|created before:|created after:|created:|assigned to:|added by:|assigned by:|search:)/i);
             
             if (keyMatch) {
                 const key = keyMatch[1].toLowerCase().replace(':', '');
@@ -158,7 +160,8 @@ class QueryCompiler {
 
         const parseTerm = () => {
             let left = parseFactor();
-            while (peek() && (peek().value === '&' || (peek().type !== 'OPERATOR' && peek().value !== ')'))) {
+            // Implicit AND when next token is not an OR ('|') and not a closing paren
+            while (peek() && peek().value !== '|' && peek().value !== ')') {
                 if (peek().value === '&') consume();
                 const right = parseFactor();
                 left = { type: 'AND', left, right };
@@ -262,6 +265,8 @@ class QueryCompiler {
             }
             if (lc === 'subtask') return `i.parent_id IS NOT NULL`;
             if (lc === 'nodate' || lc === 'no date') return `i.due_date IS NULL`;
+            if (lc === 'done' || lc === 'completed') return `i.checked = 1`;
+            if (lc === 'uncompleted' || lc === 'active') return `i.checked = 0`;
             
             params.push(`%${word}%`);
             return `i.content LIKE ?`;
@@ -301,6 +306,20 @@ class QueryCompiler {
             };
 
             switch (key) {
+                case 'priority':
+                    const pVal = parseInt(val.replace(/\D/g, ''));
+                    const pMap = { 1: 4, 2: 3, 3: 2, 4: 1 };
+                    params.push(pMap[pVal] || 4);
+                    return `i.priority = ?`;
+                case 'project':
+                    params.push(wild(val));
+                    return `i.project_id IN (SELECT id FROM projects WHERE name LIKE ? AND is_deleted=0)`;
+                case 'label':
+                    params.push(wild(val));
+                    return `i.id IN (SELECT item_id FROM item_labels il JOIN labels l ON il.label_id = l.id WHERE l.name LIKE ? AND l.is_deleted=0)`;
+                case 'section':
+                    params.push(wild(val));
+                    return `i.section_id IN (SELECT id FROM sections WHERE name LIKE ? AND is_deleted=0)`;
                 case 'search':
                     params.push(`%${val}%`);
                     return `i.content LIKE ?`;

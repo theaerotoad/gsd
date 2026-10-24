@@ -11,33 +11,31 @@ const QueryCompilerTests = {
         assert.isTrue(typeof QueryCompiler.compile === 'function', "Should expose a compile method");
     },
     "Handles empty queries gracefully": () => {
-        const sql = QueryCompiler.compile("");
-        // Should return a valid fallback string (like "1=1" or empty string)
-        assert.isTrue(typeof sql === 'string', "Empty query should return a string, not crash");
+        const result = QueryCompiler.compile("");
+        assert.isTrue(typeof result.sql === 'string', "Empty query should return a sql string, not crash");
     },
     "Parses basic key-value filters": () => {
-        const sql = QueryCompiler.compile("priority:1").toString();
-        assert.isTrue(sql.toLowerCase().includes("priority"), "SQL should reference priority column");
-        assert.isTrue(sql.includes("1"), "SQL should include the value");
+        const result = QueryCompiler.compile("priority:1");
+        assert.isTrue(result.sql.toLowerCase().includes("priority"), "SQL should reference priority column");
+        assert.isTrue(result.sql.includes("1") || result.params.includes(1) || result.params.includes(4), "SQL or params should include the value");
     },
     "Parses negation operators safely": () => {
-        const sql = QueryCompiler.compile("-project:Work").toString();
-        // Depending on exact implementation it might be NOT, !=, or IS NULL
+        const result = QueryCompiler.compile("-project:Work");
         assert.isTrue(
-            sql.toLowerCase().includes("not") || sql.includes("!=") || sql.includes("null"), 
+            result.sql.toLowerCase().includes("not") || result.sql.includes("!=") || result.sql.includes("null"), 
             "SQL should include negation logic"
         );
     },
     "Parses complex boolean expressions without throwing": () => {
-        const sql = QueryCompiler.compile("project:Work AND (priority:1 OR label:urgent) -done");
-        assert.isTrue(typeof sql === 'string' && sql.length > 0, "Should compile complex grouped strings");
+        const result = QueryCompiler.compile("project:Work AND (priority:1 OR label:urgent) -done");
+        assert.isTrue(typeof result.sql === 'string' && result.sql.length > 0, "Should compile complex grouped strings");
     },
     "Handles weird characters, extra spaces, and potential injections": () => {
-        const sql1 = QueryCompiler.compile("   project:Work   priority:1   ");
-        const sql2 = QueryCompiler.compile("content:' OR 1=1; DROP TABLE items; --");
+        const result1 = QueryCompiler.compile("   project:Work   priority:1   ");
+        const result2 = QueryCompiler.compile("content:' OR 1=1; DROP TABLE items; --");
         
-        assert.isTrue(sql1.length > 0, "Should handle extra whitespace natively");
-        assert.isTrue(typeof sql2 === 'string', "Should treat SQL injection attempts as harmless strings");
+        assert.isTrue(result1.sql.length > 0, "Should handle extra whitespace natively");
+        assert.isTrue(typeof result2.sql === 'string', "Should treat SQL injection attempts as harmless strings");
     }
 };
 
