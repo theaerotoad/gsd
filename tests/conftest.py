@@ -10,6 +10,8 @@ from server import app, CONFIG, init_db, get_db_connection
 @pytest.fixture
 def test_app():
     db_fd, db_path = tempfile.mkstemp()
+    os.close(db_fd)
+    os.unlink(db_path)
     
     # Save original config
     original_db = CONFIG['DB_PATH']
@@ -47,8 +49,8 @@ CREATE TABLE saved_filters (id TEXT PRIMARY KEY, user_id TEXT, name TEXT, query 
     yield app
 
     # Teardown
-    os.close(db_fd)
-    os.unlink(db_path)
+    if os.path.exists(db_path):
+        os.unlink(db_path)
     if temp_schema_path:
         os.close(temp_schema_fd)
         os.unlink(temp_schema_path)
