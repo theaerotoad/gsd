@@ -1,0 +1,255 @@
+import uuid
+import datetime
+import pytest
+
+def test_login_new_user(client):
+    res = client.post('/api/login', json={'username': 'alice'})
+    assert res.status_code == 200
+    data = res.get_json()
+    assert data['username'] == 'alice'
+    assert 'user_id' in data
+
+def test_login_existing_user(client):
+    res1 = client.post('/api/login', json={'username': 'Bob'})
+    res2 = client.post('/api/login', json={'username': 'bob '})
+    
+    assert res1.status_code == 200
+    assert res2.status_code == 200
+    assert res1.get_json()['user_id'] == res2.get_json()['user_id']
+    assert res2.get_json()['username'] == 'bob'
+    
+def test_login_no_username(client):
+    res = client.post('/api/login', json={})
+    assert res.status_code == 400
+
+def test_schema_endpoint(client):
+    res = client.get('/api/schema')
+    assert res.status_code == 200
+    assert 'CREATE TABLE' in res.data.decode()
+
+def test_sync_no_payload(client):
+    res = client.post('/api/sync', json={})
+    assert res.status_code == 400
+
+def test_sync_item_add_and_update(client):
+    user_res = client.post('/api/login', json={'username': 'charlie'})
+    user_id = user_res.get_json()['user_id']
+
+    item_id = str(uuid.uuid4())
+    cmd_add_uuid = str(uuid.uuid4())
+    time_now = datetime.datetime.utcnow().isoformat()
+    
+    # 1. Add item
+    add_payload = {
+        'user_id': user_id,
+        'sync_token': 0,
+        'commands': [
+            {
+                'uuid': cmd_add_uuid,
+                'type': 'item_add',
+                'created_at': time_now,
+                'args': {
+                    'id': item_id,
+                    'content': 'Test task',
+                    'project_id': 'proj1'
+                }
+            }
+        ]
+    }
+    
+    res = client.post('/api/sync', json=add_payload)
+    assert res.status_code == 200
+    data = res.get_json()
+    assert cmd_add_uuid in data['processed']
+    assert data['sync_token'] > 0
+    assert len(data['updates']) == 1
+    assert data['updates'][0]['id'] == item_id
+    assert data['updates'][0]['content'] == 'Test task'
+
+    sync_token = data['sync_token']
+
+    # 2. Update item
+    cmd_update_uuid = str(uuid.uuid4())
+    update_time = (datetime.datetime.utcnow() + datetime.timedelta(seconds=1)).isoformat()
+    update_payload = {
+        'user_id': user_id,
+        'sync_token': sync_token,
+        'commands': [
+            {
+                'uuid': cmd_update_uuid,
+                'type': 'item_update',
+                'created_at': update_time,
+                'args': {
+                    'id': item_id,
+                    'content': 'Updated task'
+                }
+            }
+        ]
+    }
+
+    res2 = client.post('/api/sync', json=update_payload)
+    assert res2.status_code == 200
+    data2 = res2.get_json()
+    assert cmd_update_uuid in data2['processed']
+    assert len(data2['updates']) == 1
+    assert data2['updates'][0]['content'] == 'Updated task'
+
+def test_sync_lww_stale_update(client):
+    user_res = client.post('/api/login', json={'username': 'dave'})
+    user_id = user_res.get_json()['user_id']
+    
+    item_id = str(uuid.uuid4())
+    time_base = datetime.datetime.utcnow()
+    time_fresh = (time_base + datetime.timedelta(seconds=10)).isoformat()
+    time_stale = (time_base - datetime.timedelta(seconds=10)).isoformat()
+    
+    # Add item with a "fresh" created_at/updated_at time
+    client.post('/api/sync', json={
+        'user_id': user_id,
+        'sync_token': 0,
+        'commands': [{
+            'uuid': str(uuid.uuid4()),
+            'type': 'item_add',
+            'created_at': time_fresh,
+            'args': {'id': item_id, 'content': 'Original'}
+        }]
+    })
+    
+    # Try to send a stale update
+    cmd_update_uuid = str(uuid.uuid4())
+    res = client.post('/api/sync', json={
+        'user_id': user_id,
+        'sync_token': 0,
+        'commands': [{
+            'uuid': cmd_update_uuid,
+            'type': 'item_update',
+            'created_at': time_stale,
+            'args': {'id': item_id, 'content': 'Stale Content'}
+        }]
+    })
+    
+    assert res.status_code == 200
+    data = res.get_json()
+    assert cmd_update_uuid in data['processed']
+    
+    # Content should not be updated since the timestamp is older
+    assert data['updates'][0]['content'] == 'Original'
+
+def test_sync_item_delete(client):
+    user_res = client.post('/api/login', json={'username': 'eve'})
+    user_id = user_res.get_json()['user_id']
+    
+    item_id = str(uuid.uuid4())
+    
+    res1 = client.post('/api/sync', json={
+        'user_id': user_id,
+        'sync_token': 0,
+        'commands': [{
+            'uuid': str(uuid.uuid4()),
+            'type': 'item_add',
+            'created_at': datetime.datetime.utcnow().isoformat(),
+            'args': {'id': item_id, 'content': 'To be deleted'}
+        }]
+    })
+    sync_token = res1.get_json()['sync_token']
+    
+    res2 = client.post('/api/sync', json={
+        'user_id': user_id,
+        'sync_token': sync_token,
+        'commands': [{
+            'uuid': str(uuid.uuid4()),
+            'type': 'item_delete',
+            'created_at': datetime.datetime.utcnow().isoformat(),
+            'args': {'id': item_id}
+        }]
+    })
+    
+    data2 = res2.get_json()
+    assert len(data2['deletes']) == 1
+    assert data2['deletes'][0]['id'] == item_id
+
+def test_sync_project_share(client):
+    # Setup users
+    user_res = client.post('/api/login', json={'username': 'frank'})
+    frank_id = user_res.get_json()['user_id']
+    
+    user_res2 = client.post('/api/login', json={'username': 'grace'})
+    grace_id = user_res2.get_json()['user_id']
+    
+    project_id = str(uuid.uuid4())
+    
+    # Frank creates a project
+    client.post('/api/sync', json={
+        'user_id': frank_id,
+        'sync_token': 0,
+        'commands': [{
+            'uuid': str(uuid.uuid4()),
+            'type': 'project_add',
+            'created_at': datetime.datetime.utcnow().isoformat(),
+            'args': {'id': project_id, 'name': 'Secret Project'}
+        }]
+    })
+    
+    # Grace syncs, she should NOT see it
+    grace_sync = client.post('/api/sync', json={'user_id': grace_id, 'sync_token': 0, 'commands': []})
+    assert len([u for u in grace_sync.get_json()['updates'] if u.get('id') == project_id]) == 0
+    
+    # Frank shares it with Grace
+    client.post('/api/sync', json={
+        'user_id': frank_id,
+        'sync_token': 0,
+        'commands': [{
+            'uuid': str(uuid.uuid4()),
+            'type': 'project_share',
+            'created_at': datetime.datetime.utcnow().isoformat(),
+            'args': {'id': project_id, 'username': 'grace'}
+        }]
+    })
+    
+    # Grace syncs again, she should now see it
+    grace_sync2 = client.post('/api/sync', json={'user_id': grace_id, 'sync_token': 0, 'commands': []})
+    projects_seen = [u for u in grace_sync2.get_json()['updates'] if u.get('type') == 'project' and u.get('id') == project_id]
+    assert len(projects_seen) == 1
+    assert projects_seen[0]['name'] == 'Secret Project'
+
+def test_sync_item_archive(client):
+    user_res = client.post('/api/login', json={'username': 'heidi'})
+    user_id = user_res.get_json()['user_id']
+    
+    item_id = str(uuid.uuid4())
+    
+    res1 = client.post('/api/sync', json={
+        'user_id': user_id,
+        'sync_token': 0,
+        'commands': [{
+            'uuid': str(uuid.uuid4()),
+            'type': 'item_add',
+            'created_at': datetime.datetime.utcnow().isoformat(),
+            'args': {'id': item_id, 'content': 'To be archived'}
+        }]
+    })
+    sync_token = res1.get_json()['sync_token']
+    
+    # Archive item
+    res2 = client.post('/api/sync', json={
+        'user_id': user_id,
+        'sync_token': sync_token,
+        'commands': [{
+            'uuid': str(uuid.uuid4()),
+            'type': 'item_archive',
+            'created_at': datetime.datetime.utcnow().isoformat(),
+            'args': {'id': item_id}
+        }]
+    })
+    
+    # An archived item should either come through in updates (if it's not a full sync pruning) 
+    # Let's check initial sync pruning (sync_token = 0). It shouldn't appear!
+    res_pruned = client.post('/api/sync', json={
+        'user_id': user_id,
+        'sync_token': 0,
+        'commands': []
+    })
+    
+    data = res_pruned.get_json()
+    items = [u for u in data['updates'] if u.get('type') == 'item' and u.get('id') == item_id]
+    assert len(items) == 0
