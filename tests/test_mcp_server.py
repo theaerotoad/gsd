@@ -111,7 +111,7 @@ def test_mcp_execute_sync_commands(mock_post, setup_mcp_config, db_conn):
     assert payload['user_id'] == 'u4'
     assert len(payload['commands']) == 1
     
-    # Verify FastMCP tool injected uuid and created_at automatically
+    # Verify MCPServer tool injected uuid and created_at automatically
     cmd = payload['commands'][0]
     assert cmd['type'] == 'item_add'
     assert 'uuid' in cmd

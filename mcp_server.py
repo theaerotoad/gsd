@@ -6,7 +6,7 @@ import requests
 import uuid
 import argparse
 from datetime import datetime, timezone
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 
 # Global configuration placeholders (can be overridden via CLI args)
 CONFIG = {
@@ -15,8 +15,8 @@ CONFIG = {
     'SERVER_URL': 'http://localhost:8001'
 }
 
-# Initialize FastMCP Server
-mcp = FastMCP("GSD_AI_Helper")
+# Initialize MCPServer
+mcp = MCPServer("GSD_AI_Helper")
 
 def get_ro_connection():
     """Returns a strictly Read-Only connection to the SQLite database."""
@@ -210,7 +210,7 @@ if __name__ == "__main__":
     parser.add_argument("--schema", default=CONFIG["SCHEMA_PATH"], help="Path to schema.sql")
     parser.add_argument("--server", default=CONFIG["SERVER_URL"], help="URL of main GSD server (Flask backend)")
     
-    # FastMCP uses un-parsed standard sys.argv, so we parse known args and leave the rest
+    # MCPServer uses un-parsed standard sys.argv, so we parse known args and leave the rest
     args, unknown = parser.parse_known_args()
     
     CONFIG["DB_PATH"] = args.db
