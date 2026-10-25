@@ -23,7 +23,10 @@ async def run_test():
         sys.exit(1)
 
     print("\n--- 2. Starting MCP Server via stdio ---")
-    # Use sys.executable to ensure the subprocess uses the same virtual environment
+    # YES, this uses the REAL MCP stdio routine!
+    # It spawns 'mcp_server.py' as an isolated background child process and 
+    # communicates purely over Standard Input (stdin) and Standard Output (stdout).
+    # This is exactly how an LLM (like Claude Desktop) hosts and talks to an MCP server.
     server_params = StdioServerParameters(
         command=sys.executable,
         args=["mcp_server.py"]
