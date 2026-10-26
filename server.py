@@ -190,7 +190,7 @@ def query_db():
             if preset == 'today':
                 sql = f"{base_sql} {active_only} AND IFNULL(checked, 0) = 0 AND date(due_date) = date('now', 'localtime')"
             elif preset == 'inbox':
-                sql = f"{base_sql} {active_only} AND IFNULL(checked, 0) = 0 AND (IFNULL(project_id, '') IN ('', 'inbox', 'null', 'None', '0', 'undefined') OR project_id IN (SELECT id FROM projects WHERE inbox_project = 1))"
+                sql = f"{base_sql} {active_only} AND IFNULL(checked, 0) = 0 AND (IFNULL(project_id, '') IN ('', 'inbox', 'null', 'None', '0', 'undefined', '00000000-0000-0000-0000-000000000000') OR project_id IN (SELECT id FROM projects WHERE inbox_project = 1))"
             elif preset == 'overdue':
                 sql = f"{base_sql} {active_only} AND IFNULL(checked, 0) = 0 AND date(due_date) < date('now', 'localtime') AND date(due_date) IS NOT NULL"
             elif preset == 'due_next_week':
