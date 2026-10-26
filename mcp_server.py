@@ -108,6 +108,13 @@ def execute_gsd_sync_commands(username: str, commands: list) -> str:
             cmd['uuid'] = str(uuid.uuid4())
         if 'created_at' not in cmd:
             cmd['created_at'] = datetime.now(timezone.utc).isoformat()
+            
+        # Auto-inject ID for add commands if the LLM forgot it
+        if cmd.get('type') in ('item_add', 'project_add', 'label_add', 'filter_add'):
+            if 'args' not in cmd:
+                cmd['args'] = {}
+            if 'id' not in cmd['args'] and 'temp_id' not in cmd:
+                cmd['args']['id'] = str(uuid.uuid4())
 
     payload = {
         "user_id": user_id,
