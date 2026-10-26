@@ -16,7 +16,8 @@ def test_login_existing_user(client):
     assert res1.status_code == 200
     assert res2.status_code == 200
     assert res1.get_json()['user_id'] == res2.get_json()['user_id']
-    assert res2.get_json()['username'] == 'bob'
+    # The original case 'Bob' should be preserved and returned on subsequent logins
+    assert res2.get_json()['username'] == 'Bob'
     
 def test_login_no_username(client):
     res = client.post('/api/login', json={})

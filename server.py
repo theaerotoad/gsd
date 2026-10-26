@@ -164,7 +164,8 @@ def query_db():
     if not username:
         return jsonify({"error": "Username required"}), 400
         
-    username = username.strip().lower()
+    # Normalize for case-insensitive lookup
+    lookup_username = username.strip().lower()
     preset = data.get('preset')
     target_name = data.get('target_name')
     sql_query = data.get('sql_query')
@@ -172,7 +173,7 @@ def query_db():
     conn = get_ro_db_connection()
     try:
         cursor = conn.cursor()
-        cursor.execute("SELECT id FROM users WHERE username = ?", (username,))
+        cursor.execute("SELECT id FROM users WHERE LOWER(username) = ?", (lookup_username,))
         row = cursor.fetchone()
         if not row:
             return jsonify({"error": f"User '{username}' not found."}), 404
@@ -256,24 +257,28 @@ def login():
     if not raw_username:
         return jsonify({"error": "Username required"}), 400
         
-    # Normalize username to prevent duplicate user_ids from case typos (e.g. "Todd" vs "todd")
-    username = raw_username.strip().lower()
+    # Keep original case for display, but use lower for case-insensitive lookup
+    original_username = raw_username.strip()
+    lookup_username = original_username.lower()
 
     conn = get_db_connection()
     cursor = conn.cursor()
 
     try:
-        cursor.execute("SELECT id FROM users WHERE username = ?", (username,))
+        cursor.execute("SELECT id, username FROM users WHERE LOWER(username) = ?", (lookup_username,))
         row = cursor.fetchone()
         
         if row:
             user_id = row['id']
+            # Return the originally saved case from the database
+            display_username = row['username']
         else:
             user_id = str(uuid.uuid4())
-            cursor.execute("INSERT INTO users (id, username) VALUES (?, ?)", (user_id, username))
+            display_username = original_username
+            cursor.execute("INSERT INTO users (id, username) VALUES (?, ?)", (user_id, display_username))
             conn.commit()
         
-        return jsonify({"user_id": user_id, "username": username})
+        return jsonify({"user_id": user_id, "username": display_username})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
     finally:
