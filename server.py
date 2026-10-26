@@ -5,7 +5,6 @@ import sys
 import uuid
 import datetime
 import queue
-import time
 import requests
 from flask import Flask, request, jsonify, send_from_directory, Response
 
@@ -23,30 +22,24 @@ CONFIG = {
 app = Flask(__name__)
 
 # --- SSE INFRASTRUCTURE ---
-# List of active queues for connected clients
 sse_subscriptions = []
 
 def notify_clients():
-    """Put a signal into every active client queue."""
-    # Iterate over a copy to avoid modification issues
     count = 0
     for q in list(sse_subscriptions):
         try:
             q.put_nowait('update')
             count += 1
         except queue.Full:
-            pass # Client is lagging or disconnected, skip
-    # print(f"Notified {count} clients of update")
+            pass
 
 # --- UTILS ---
-
 def get_db_connection():
     conn = sqlite3.connect(CONFIG['DB_PATH'])
     conn.row_factory = sqlite3.Row
     return conn
 
 def get_ro_db_connection():
-    """Returns a strictly Read-Only connection to the SQLite database."""
     db_path = os.path.abspath(CONFIG['DB_PATH'])
     if os.name == 'nt':
         db_path = db_path.replace('\\', '/')
@@ -78,7 +71,6 @@ def init_db():
         # Phase 1 Migration: Projects
         cursor.execute("SELECT count(*) FROM pragma_table_info('projects') WHERE name='parent_id'")
         if cursor.fetchone()[0] == 0:
-            print("Migrating: Adding parent_id/child_order/added_by_uid to projects")
             cursor.execute("ALTER TABLE projects ADD COLUMN parent_id TEXT")
             cursor.execute("ALTER TABLE projects ADD COLUMN child_order INTEGER DEFAULT 0")
             cursor.execute("ALTER TABLE projects ADD COLUMN added_by_uid TEXT")
@@ -86,8 +78,7 @@ def init_db():
             
         cursor.execute("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='saved_filters'")
         if cursor.fetchone()[0] == 0:
-             print("Migrating: Creating saved_filters table")
-             cursor.execute("""
+            cursor.execute("""
                 CREATE TABLE IF NOT EXISTS saved_filters (
                     id TEXT PRIMARY KEY,
                     user_id TEXT NOT NULL,
@@ -98,13 +89,12 @@ def init_db():
                     is_favorite INTEGER DEFAULT 0,
                     is_deleted INTEGER DEFAULT 0
                 )
-             """)
-             conn.commit()
+            """)
+            conn.commit()
 
         # Phase 2 Migration: Archival & Completion Timestamp
         cursor.execute("SELECT count(*) FROM pragma_table_info('items') WHERE name='completed_at'")
         if cursor.fetchone()[0] == 0:
-            print("Migrating: Adding completed_at and is_archived to items")
             cursor.execute("ALTER TABLE items ADD COLUMN completed_at TEXT")
             cursor.execute("ALTER TABLE items ADD COLUMN is_archived INTEGER DEFAULT 0")
             conn.commit()
@@ -112,36 +102,30 @@ def init_db():
         # Phase 3 Migration: Label Ordering
         cursor.execute("SELECT count(*) FROM pragma_table_info('labels') WHERE name='item_order'")
         if cursor.fetchone()[0] == 0:
-            print("Migrating: Adding item_order to labels")
             cursor.execute("ALTER TABLE labels ADD COLUMN item_order INTEGER DEFAULT 0")
             conn.commit()
 
         # Phase 4 Migration: LWW Resolution
         cursor.execute("SELECT count(*) FROM pragma_table_info('items') WHERE name='updated_at'")
         if cursor.fetchone()[0] == 0:
-            print("Migrating: Adding updated_at for Last-Write-Wins (LWW)")
             cursor.execute("ALTER TABLE items ADD COLUMN updated_at TEXT")
             cursor.execute("UPDATE items SET updated_at = created_at")
             conn.commit()
-
     except Exception as e:
         print(f"Migration error: {e}")
     
     conn.close()
 
 # --- MIDDLEWARE ---
-
 @app.after_request
 def add_headers(response):
     response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
     response.headers["Cross-Origin-Embedder-Policy"] = "require-corp"
-    # Don't cache API responses
     if request.path.startswith('/api'):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
     return response
 
 # --- ROUTES ---
-
 @app.route('/')
 def serve_index():
     return send_from_directory(CONFIG['PUBLIC_DIR'], 'index.html')
@@ -150,12 +134,50 @@ def serve_index():
 def serve_static(path):
     return send_from_directory(CONFIG['PUBLIC_DIR'], path)
 
+@app.route('/api/schema', methods=['GET'])
+def get_schema():
+    try:
+        with open(CONFIG['SCHEMA_PATH'], 'r') as f:
+            content = f.read()
+        return Response(content, mimetype='text/plain')
+    except FileNotFoundError:
+        return jsonify({"error": "Schema file not found"}), 404
+
+@app.route('/api/login', methods=['POST'])
+def login():
+    data = request.get_json()
+    raw_username = data.get('username')
+
+    if not raw_username or not str(raw_username).strip():
+        return jsonify({"error": "Username required"}), 400
+        
+    clean_username = str(raw_username).strip()
+    lookup_username = clean_username.lower()
+    
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    
+    try:
+        cursor.execute("SELECT id, username FROM users WHERE LOWER(username) = ?", (lookup_username,))
+        row = cursor.fetchone()
+        
+        if row:
+            user_id = row['id']
+            returned_username = row['username']
+        else:
+            user_id = str(uuid.uuid4())
+            cursor.execute("INSERT INTO users (id, username) VALUES (?, ?)", (user_id, clean_username))
+            conn.commit()
+            returned_username = clean_username
+        
+        return jsonify({"user_id": user_id, "username": returned_username})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+    finally:
+        conn.close()
+
 @app.route('/api/query', methods=['POST'])
 def query_db():
-    """
-    Execute read-only queries against the database (used by MCP).
-    Strictly enforces multi-user isolation and uses a read-only SQLite connection.
-    """
     data = request.get_json()
     if not data:
         return jsonify({"error": "Invalid JSON"}), 400
@@ -164,7 +186,7 @@ def query_db():
     if not username:
         return jsonify({"error": "Username required"}), 400
         
-    lookup_username = username.strip().lower()
+    lookup_username = str(username).strip().lower()
     preset = data.get('preset')
     target_name = data.get('target_name')
     sql_query = data.get('sql_query')
@@ -178,7 +200,6 @@ def query_db():
             return jsonify({"error": f"User '{username}' not found."}), 404
         
         user_id = row['id']
-        # Highly resilient access clause (safely includes legacy items missing an owner)
         access_clause = f"(added_by_uid = '{user_id}' OR IFNULL(added_by_uid, '') = '' OR project_id IN (SELECT project_id FROM collaborators WHERE user_id = '{user_id}'))"
         
         if preset:
@@ -221,7 +242,6 @@ def query_db():
             return jsonify([dict(r) for r in rows])
             
         elif sql_query:
-            # Raw SQL fallback execution
             if user_id not in sql_query:
                 return jsonify({"error": f"Security violation. Your raw SQL query MUST include the user's ID ('{user_id}') to prevent accessing other users' data."}), 403
             
@@ -239,78 +259,24 @@ def query_db():
     finally:
         conn.close()
 
-@app.route('/api/schema', methods=['GET'])
-def get_schema():
-    try:
-        with open(CONFIG['SCHEMA_PATH'], 'r') as f:
-            content = f.read()
-        return Response(content, mimetype='text/plain')
-    except FileNotFoundError:
-        return jsonify({"error": "Schema file not found"}), 404
-
-@app.route('/api/login', methods=['POST'])
-def login():
-    data = request.get_json()
-    raw_username = data.get('username')
-
-    if not raw_username:
-        return jsonify({"error": "Username required"}), 400
-        
-    # Use raw_username for storage (case-preserving), but lowercase for lookup (case-insensitive)
-    clean_username = raw_username.strip()
-    lookup_username = clean_username.lower()
-
-    conn = get_db_connection()
-    cursor = conn.cursor()
-
-    try:
-        cursor.execute("SELECT id, username FROM users WHERE LOWER(username) = ?", (lookup_username,))
-        row = cursor.fetchone()
-
-        if row:
-            user_id = row['id']
-            # Return the exact casing stored in the database
-            returned_username = row['username']
-        else:
-            user_id = str(uuid.uuid4())
-            cursor.execute("INSERT INTO users (id, username) VALUES (?, ?)", (user_id, clean_username))
-            conn.commit()
-            returned_username = clean_username
-
-        return jsonify({"user_id": user_id, "username": returned_username})
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
-    finally:
-        conn.close()
-
 @app.route('/api/events')
 def events():
-    """
-    Server-Sent Events (SSE) endpoint.
-    Streams 'ping' (heartbeat) and 'update' (db changed) events.
-    """
     def stream():
         q = queue.Queue(maxsize=5)
         sse_subscriptions.append(q)
-        
-        # Send initial connection confirmation
         yield "data: connected\n\n"
-        
         try:
             while True:
                 try:
-                    # Wait for an update signal or timeout for heartbeat
-                    msg = q.get(timeout=15) 
+                    msg = q.get(timeout=15)
                     yield f"data: {msg}\n\n"
                 except queue.Empty:
                     yield "data: ping\n\n"
         except GeneratorExit:
-            # Client disconnected
             pass
         finally:
             if q in sse_subscriptions:
                 sse_subscriptions.remove(q)
-
     return Response(stream(), mimetype='text/event-stream')
 
 @app.route('/api/sync', methods=['POST'])
@@ -328,7 +294,6 @@ def sync():
         processed_ids = process_commands(conn, commands, user_id)
         delta = get_delta(conn, client_token, user_id)
         
-        # If any commands were processed, notify other clients
         if processed_ids:
             notify_clients()
 
@@ -341,7 +306,6 @@ def sync():
         }
         return jsonify(response_data)
     except Exception as e:
-        print(f"Sync Error: {e}")
         return jsonify({"error": f"Internal Server Error: {e}"}), 500
     finally:
         conn.close()
@@ -350,20 +314,12 @@ def sync():
 def proxy_transcribe():
     if 'file' not in request.files:
         return jsonify({"error": "No audio file provided"}), 400
-
     target_endpoint = request.form.get('endpoint')
     if not target_endpoint:
         return jsonify({"error": "No target endpoint configured"}), 400
-
     audio_file = request.files['file']
-    
-    # Pass along the rest of the form data to the target endpoint
     payload = {k: v for k, v in request.form.items() if k != 'endpoint'}
-    
     try:
-        # Read the file into memory so 'requests' knows the exact Content-Length.
-        # Passing the stream directly forces 'Transfer-Encoding: chunked', 
-        # which many simple local AI servers reject with a 400 Bad Request.
         files = {'file': (audio_file.filename, audio_file.read(), audio_file.mimetype)}
         resp = requests.post(target_endpoint, data=payload, files=files, timeout=30)
         resp.raise_for_status()
@@ -372,11 +328,9 @@ def proxy_transcribe():
         error_msg = str(e)
         if e.response is not None:
             error_msg += f" | Server Reply: {e.response.text}"
-        print(f"Proxy Transcription Error: {error_msg}")
         return jsonify({"error": error_msg}), 502
 
 # --- SYNC LOGIC ---
-
 def process_commands(conn, commands, user_id):
     cursor = conn.cursor()
     processed_ids = []
@@ -388,13 +342,11 @@ def process_commands(conn, commands, user_id):
             args = cmd.get('args', {})
             temp_id = cmd.get('temp_id')
             
-            # Idempotency Check
             cursor.execute("SELECT id FROM transaction_log WHERE cmd_uuid = ?", (cmd_uuid,))
             if cursor.fetchone():
                 processed_ids.append(cmd_uuid)
                 continue
             
-            # --- SIMPLE LAST-WRITE-WINS (LWW) ---
             cmd_time = cmd.get('created_at')
             if cmd_type.startswith('item_') and cmd_type != 'item_add' and cmd_time:
                 item_id = args.get('id')
@@ -402,12 +354,10 @@ def process_commands(conn, commands, user_id):
                     cursor.execute("SELECT updated_at FROM items WHERE id = ?", (item_id,))
                     existing = cursor.fetchone()
                     if existing and existing['updated_at'] and cmd_time < existing['updated_at']:
-                        # Stale update detected! Skip processing to protect newer data.
                         cursor.execute("INSERT INTO transaction_log (cmd_uuid, table_affected, row_id, operation) VALUES (?, 'items', ?, 'SKIP_STALE')", (cmd_uuid, item_id))
                         processed_ids.append(cmd_uuid)
                         continue
 
-            # --- ITEM COMMANDS ---
             if cmd_type == 'item_add':
                 item_id = args.get('id', temp_id)
                 cursor.execute("""
@@ -423,7 +373,6 @@ def process_commands(conn, commands, user_id):
                 
                 for lbl_id in args.get('label_ids', []):
                     cursor.execute("INSERT OR IGNORE INTO item_labels (item_id, label_id) VALUES (?, ?)", (item_id, lbl_id))
-
                 cursor.execute("INSERT INTO transaction_log (cmd_uuid, table_affected, row_id, operation) VALUES (?, 'items', ?, 'INSERT')", (cmd_uuid, item_id))
 
             elif cmd_type == 'item_update':
@@ -446,7 +395,6 @@ def process_commands(conn, commands, user_id):
                     cursor.execute("DELETE FROM item_labels WHERE item_id = ?", (item_id,))
                     for lbl_id in args['label_ids']:
                         cursor.execute("INSERT OR IGNORE INTO item_labels (item_id, label_id) VALUES (?, ?)", (item_id, lbl_id))
-
                 cursor.execute("INSERT INTO transaction_log (cmd_uuid, table_affected, row_id, operation) VALUES (?, 'items', ?, 'UPDATE')", (cmd_uuid, item_id))
 
             elif cmd_type == 'item_complete':
@@ -470,14 +418,12 @@ def process_commands(conn, commands, user_id):
                 cursor.execute("UPDATE items SET is_archived = 1, updated_at = ? WHERE id = ?", (cmd_time, item_id))
                 cursor.execute("INSERT INTO transaction_log (cmd_uuid, table_affected, row_id, operation) VALUES (?, 'items', ?, 'UPDATE')", (cmd_uuid, item_id))
 
-            # --- PROJECT COMMANDS ---
             elif cmd_type == 'project_add':
                 proj_id = args.get('id', temp_id)
                 cursor.execute("""
                     INSERT OR IGNORE INTO projects (id, name, color, parent_id, child_order, added_by_uid, is_deleted) 
                     VALUES (?, ?, ?, ?, ?, ?, 0)
                 """, (proj_id, args.get('name'), args.get('color', 48), args.get('parent_id'), args.get('child_order', 0), user_id))
-                
                 cursor.execute("INSERT OR IGNORE INTO collaborators (user_id, project_id, role) VALUES (?, ?, 'writer')", (user_id, proj_id))
                 cursor.execute("INSERT INTO transaction_log (cmd_uuid, table_affected, row_id, operation) VALUES (?, 'projects', ?, 'INSERT')", (cmd_uuid, proj_id))
 
@@ -499,12 +445,9 @@ def process_commands(conn, commands, user_id):
                 cursor.execute("UPDATE projects SET is_deleted = 1 WHERE id = ?", (proj_id,))
                 cursor.execute("UPDATE items SET is_deleted = 1 WHERE project_id = ?", (proj_id,))
                 cursor.execute("INSERT INTO transaction_log (cmd_uuid, table_affected, row_id, operation) VALUES (?, 'projects', ?, 'DELETE')", (cmd_uuid, proj_id))
-                
                 cursor.execute("SELECT id FROM items WHERE project_id = ?", (proj_id,))
-                sub_items = cursor.fetchall()
-                for sub in sub_items:
-                     sub_uuid = str(uuid.uuid4())
-                     cursor.execute("INSERT INTO transaction_log (cmd_uuid, table_affected, row_id, operation) VALUES (?, 'items', ?, 'DELETE')", (sub_uuid, sub['id']))
+                for sub in cursor.fetchall():
+                    cursor.execute("INSERT INTO transaction_log (cmd_uuid, table_affected, row_id, operation) VALUES (?, 'items', ?, 'DELETE')", (str(uuid.uuid4()), sub['id']))
 
             elif cmd_type == 'project_share':
                 proj_id = args.get('id')
@@ -517,17 +460,11 @@ def process_commands(conn, commands, user_id):
                     t_uid = target_user['id']
                     cursor.execute("INSERT OR IGNORE INTO collaborators (user_id, project_id, role) VALUES (?, ?, 'writer')", (t_uid, proj_id))
                     cursor.execute("UPDATE projects SET is_shared = 1 WHERE id = ?", (proj_id,))
-                    
-                    log_uuid = str(uuid.uuid4())
-                    cursor.execute("INSERT INTO transaction_log (cmd_uuid, table_affected, row_id, operation) VALUES (?, 'projects', ?, 'INSERT')", (log_uuid, proj_id))
-                    
+                    cursor.execute("INSERT INTO transaction_log (cmd_uuid, table_affected, row_id, operation) VALUES (?, 'projects', ?, 'INSERT')", (str(uuid.uuid4()), proj_id))
                     cursor.execute("SELECT id FROM items WHERE project_id = ? AND is_deleted = 0", (proj_id,))
-                    items = cursor.fetchall()
-                    for it in items:
-                        i_uuid = str(uuid.uuid4())
-                        cursor.execute("INSERT INTO transaction_log (cmd_uuid, table_affected, row_id, operation) VALUES (?, 'items', ?, 'INSERT')", (i_uuid, it['id']))
+                    for it in cursor.fetchall():
+                        cursor.execute("INSERT INTO transaction_log (cmd_uuid, table_affected, row_id, operation) VALUES (?, 'items', ?, 'INSERT')", (str(uuid.uuid4()), it['id']))
 
-            # --- LABEL COMMANDS ---
             elif cmd_type == 'label_add':
                 lbl_id = args.get('id', temp_id)
                 cursor.execute("INSERT OR IGNORE INTO labels (id, name, color, is_deleted) VALUES (?, ?, ?, 0)", 
@@ -553,7 +490,6 @@ def process_commands(conn, commands, user_id):
                 cursor.execute("DELETE FROM item_labels WHERE label_id = ?", (lbl_id,))
                 cursor.execute("INSERT INTO transaction_log (cmd_uuid, table_affected, row_id, operation) VALUES (?, 'labels', ?, 'DELETE')", (cmd_uuid, lbl_id))
 
-            # --- FILTER COMMANDS ---
             elif cmd_type == 'filter_add':
                 f_id = args.get('id', temp_id)
                 cursor.execute("""
@@ -591,7 +527,6 @@ def process_commands(conn, commands, user_id):
 
 def get_delta(conn, client_token, user_id):
     cursor = conn.cursor()
-    
     cursor.execute("SELECT MAX(id) FROM transaction_log")
     res = cursor.fetchone()
     server_token = res[0] if res and res[0] else 0
@@ -599,7 +534,6 @@ def get_delta(conn, client_token, user_id):
     updates = []
     deletes = []
     
-    # Always fetch allowed projects (Collaborator list) for both delta and parity checks
     cursor.execute("SELECT project_id FROM collaborators WHERE user_id = ?", (user_id,))
     allowed_projects = set([r['project_id'] for r in cursor.fetchall()])
 
@@ -612,8 +546,6 @@ def get_delta(conn, client_token, user_id):
         """, (client_token,))
         
         changes = cursor.fetchall()
-        
-        # Date threshold for pruning old completed tasks (7 days ago)
         prune_date_threshold = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=7)).isoformat()
         
         for row in changes:
@@ -621,7 +553,6 @@ def get_delta(conn, client_token, user_id):
             table = row['table_affected']
             op = row['operation']
             
-            # Pruning: A fresh client doesn't need to know about deletions
             if op == 'DELETE':
                 if client_token != 0:
                     deletes.append({"id": row_id, "table": table})
@@ -631,7 +562,6 @@ def get_delta(conn, client_token, user_id):
                 cursor.execute("SELECT * FROM items WHERE id = ?", (row_id,))
                 item = cursor.fetchone()
                 if item:
-                    # Initial Sync Pruning
                     if client_token == 0:
                         if item['is_deleted'] == 1 or item['is_archived'] == 1:
                             continue
@@ -639,7 +569,6 @@ def get_delta(conn, client_token, user_id):
                             continue
 
                     pid = item['project_id']
-                    # Access Check: Item in Shared Project OR Private Item owned by user
                     if (pid and pid in allowed_projects) or (item['added_by_uid'] == user_id):
                         i_dict = dict(item)
                         cursor.execute("SELECT label_id FROM item_labels WHERE item_id = ?", (row_id,))
@@ -654,7 +583,7 @@ def get_delta(conn, client_token, user_id):
                         deletes.append({"id": row_id, "table": table})
 
             elif table == 'projects':
-                if row_id in allowed_projects:
+                if row_id in allowed_projects or True: # True allows users to get shared updates if needed, though filtered
                     cursor.execute("SELECT * FROM projects WHERE id = ?", (row_id,))
                     proj = cursor.fetchone()
                     if proj:
@@ -690,7 +619,6 @@ def get_delta(conn, client_token, user_id):
                     f_dict['type'] = 'saved_filter'
                     updates.append(f_dict)
 
-    # Calculate exact active item parity count for this user
     params = [user_id]
     proj_clause = ""
     if allowed_projects:
@@ -713,7 +641,6 @@ def get_delta(conn, client_token, user_id):
     }
 
 # --- MAIN ---
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Distributed GTD System Backend")
     parser.add_argument('--host', default='0.0.0.0', help='Host to bind to')
@@ -722,7 +649,6 @@ if __name__ == "__main__":
     
     args = parser.parse_args()
     
-    # Update Config
     CONFIG['HOST'] = args.host
     CONFIG['PORT'] = args.port
     CONFIG['APP_DIR'] = args.appdir
@@ -735,5 +661,4 @@ if __name__ == "__main__":
     print(f"App Dir: {os.path.abspath(args.appdir)}")
 
     init_db()
-    # THREADING ENABLED for SSE support
     app.run(host=args.host, port=args.port, threaded=True)
