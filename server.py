@@ -178,39 +178,40 @@ def query_db():
             return jsonify({"error": f"User '{username}' not found."}), 404
         
         user_id = row['id']
-        access_clause = f"(added_by_uid = '{user_id}' OR project_id IN (SELECT project_id FROM collaborators WHERE user_id = '{user_id}'))"
+        # Highly resilient access clause (safely includes legacy items missing an owner)
+        access_clause = f"(added_by_uid = '{user_id}' OR IFNULL(added_by_uid, '') = '' OR project_id IN (SELECT project_id FROM collaborators WHERE user_id = '{user_id}'))"
         
         if preset:
             preset = preset.lower()
             params = []
-            base_sql = f"SELECT * FROM items WHERE is_deleted = 0 AND {access_clause}"
-            active_only = "AND is_archived = 0"
+            base_sql = f"SELECT * FROM items WHERE IFNULL(is_deleted, 0) = 0 AND {access_clause}"
+            active_only = "AND IFNULL(is_archived, 0) = 0"
             
             if preset == 'today':
-                sql = f"{base_sql} {active_only} AND checked = 0 AND due_date = date('now', 'localtime')"
+                sql = f"{base_sql} {active_only} AND IFNULL(checked, 0) = 0 AND date(due_date) = date('now', 'localtime')"
             elif preset == 'inbox':
-                sql = f"{base_sql} {active_only} AND checked = 0 AND (project_id IS NULL OR project_id = '' OR project_id IN (SELECT id FROM projects WHERE inbox_project = 1))"
+                sql = f"{base_sql} {active_only} AND IFNULL(checked, 0) = 0 AND (IFNULL(project_id, '') IN ('', 'inbox', 'null', 'None', '0', 'undefined') OR project_id IN (SELECT id FROM projects WHERE inbox_project = 1))"
             elif preset == 'overdue':
-                sql = f"{base_sql} {active_only} AND checked = 0 AND due_date < date('now', 'localtime')"
+                sql = f"{base_sql} {active_only} AND IFNULL(checked, 0) = 0 AND date(due_date) < date('now', 'localtime') AND date(due_date) IS NOT NULL"
             elif preset == 'due_next_week':
-                sql = f"{base_sql} {active_only} AND checked = 0 AND due_date BETWEEN date('now', 'localtime') AND date('now', '+7 days', 'localtime')"
+                sql = f"{base_sql} {active_only} AND IFNULL(checked, 0) = 0 AND date(due_date) BETWEEN date('now', 'localtime') AND date('now', '+7 days', 'localtime')"
             elif preset == 'completed_last_week':
-                sql = f"{base_sql} AND checked = 1 AND completed_at >= datetime('now', '-7 days', 'localtime')"
+                sql = f"{base_sql} AND IFNULL(checked, 0) = 1 AND datetime(completed_at) >= datetime('now', '-7 days', 'localtime')"
             elif preset == 'by_project':
                 if not target_name:
                     return jsonify({"error": "'target_name' is required for the 'by_project' preset."}), 400
-                sql = f"{base_sql} {active_only} AND checked = 0 AND project_id IN (SELECT id FROM projects WHERE name LIKE ?)"
+                sql = f"{base_sql} {active_only} AND IFNULL(checked, 0) = 0 AND project_id IN (SELECT id FROM projects WHERE name LIKE ?)"
                 params.append(f"%{target_name}%")
             elif preset == 'by_context':
                 if not target_name:
                     return jsonify({"error": "'target_name' is required for the 'by_context' preset."}), 400
-                sql = f"{base_sql} {active_only} AND checked = 0 AND id IN (SELECT item_id FROM item_labels JOIN labels ON labels.id = item_labels.label_id WHERE labels.name LIKE ?)"
+                sql = f"{base_sql} {active_only} AND IFNULL(checked, 0) = 0 AND id IN (SELECT item_id FROM item_labels JOIN labels ON labels.id = item_labels.label_id WHERE labels.name LIKE ?)"
                 params.append(f"%{target_name}%")
             elif preset == 'shared':
                 sql = f"{base_sql} {active_only} AND project_id IN (SELECT project_id FROM collaborators WHERE user_id = ?)"
                 params.append(user_id)
             elif preset == 'user_filters':
-                sql = f"SELECT name, query FROM saved_filters WHERE user_id = ? AND is_deleted = 0"
+                sql = f"SELECT name, query FROM saved_filters WHERE user_id = ? AND IFNULL(is_deleted, 0) = 0"
                 params.append(user_id)
             else:
                 return jsonify({"error": f"Unknown preset '{preset}'"}), 400
