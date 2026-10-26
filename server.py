@@ -164,7 +164,7 @@ def query_db():
     if not username:
         return jsonify({"error": "Username required"}), 400
         
-    username = username.strip().lower()
+    lookup_username = username.strip().lower()
     preset = data.get('preset')
     target_name = data.get('target_name')
     sql_query = data.get('sql_query')
@@ -172,7 +172,7 @@ def query_db():
     conn = get_ro_db_connection()
     try:
         cursor = conn.cursor()
-        cursor.execute("SELECT id FROM users WHERE username = ?", (username,))
+        cursor.execute("SELECT id FROM users WHERE LOWER(username) = ?", (lookup_username,))
         row = cursor.fetchone()
         if not row:
             return jsonify({"error": f"User '{username}' not found."}), 404
@@ -256,24 +256,28 @@ def login():
     if not raw_username:
         return jsonify({"error": "Username required"}), 400
         
-    # Normalize username to prevent duplicate user_ids from case typos (e.g. "Todd" vs "todd")
-    username = raw_username.strip().lower()
+    # Use raw_username for storage (case-preserving), but lowercase for lookup (case-insensitive)
+    clean_username = raw_username.strip()
+    lookup_username = clean_username.lower()
 
     conn = get_db_connection()
     cursor = conn.cursor()
 
     try:
-        cursor.execute("SELECT id FROM users WHERE username = ?", (username,))
+        cursor.execute("SELECT id, username FROM users WHERE LOWER(username) = ?", (lookup_username,))
         row = cursor.fetchone()
-        
+
         if row:
             user_id = row['id']
+            # Return the exact casing stored in the database
+            returned_username = row['username']
         else:
             user_id = str(uuid.uuid4())
-            cursor.execute("INSERT INTO users (id, username) VALUES (?, ?)", (user_id, username))
+            cursor.execute("INSERT INTO users (id, username) VALUES (?, ?)", (user_id, clean_username))
             conn.commit()
-        
-        return jsonify({"user_id": user_id, "username": username})
+            returned_username = clean_username
+
+        return jsonify({"user_id": user_id, "username": returned_username})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
     finally:
@@ -505,7 +509,8 @@ def process_commands(conn, commands, user_id):
             elif cmd_type == 'project_share':
                 proj_id = args.get('id')
                 target_username = args.get('username')
-                cursor.execute("SELECT id FROM users WHERE username = ?", (target_username,))
+                lookup_target = target_username.strip().lower() if target_username else None
+                cursor.execute("SELECT id FROM users WHERE LOWER(username) = ?", (lookup_target,))
                 target_user = cursor.fetchone()
                 
                 if target_user:
