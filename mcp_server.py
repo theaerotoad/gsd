@@ -133,6 +133,7 @@ def execute_gsd_sync_commands(username: str, commands: list) -> str:
             "status": data.get("status"),
             "commands_processed_count": len(data.get("processed", [])),
             "updated_objects_count": len(data.get("updates", [])),
+            "executed_commands": commands  # Explicitly echo this back so the LLM sees auto-injected IDs
         }
         return f"Successfully executed commands.\nSummary: {json.dumps(summary, indent=2)}\nFull Response: {json.dumps(data, indent=2)}"
         
