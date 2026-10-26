@@ -1,3 +1,5 @@
+![](public/favicon.png)
+
 # Getting Stuff Done (GSD) App
 
 A powerful, keyboard-centric task management application featuring offline-first syncing, natural language processing, and an advanced query compiler.  Inspired by a combination of techniques from David Allen (GTD), Gina Trapani (todo.txt), and Todoist.
