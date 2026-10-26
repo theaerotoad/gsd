@@ -583,7 +583,7 @@ def get_delta(conn, client_token, user_id):
                         deletes.append({"id": row_id, "table": table})
 
             elif table == 'projects':
-                if row_id in allowed_projects or True: # True allows users to get shared updates if needed, though filtered
+                if row_id in allowed_projects:
                     cursor.execute("SELECT * FROM projects WHERE id = ?", (row_id,))
                     proj = cursor.fetchone()
                     if proj:
