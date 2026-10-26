@@ -1,44 +1,25 @@
 import os
 import sys
 import json
-import sqlite3
 import requests
 import uuid
 import argparse
 from datetime import datetime, timezone
 from mcp.server.mcpserver import MCPServer
 
-# Global configuration placeholders (can be overridden via CLI args)
+# Global configuration placeholders
 CONFIG = {
-    'DB_PATH': 'data/master.db',
-    'SCHEMA_PATH': 'schema.sql',
     'SERVER_URL': 'http://localhost:8001'
 }
 
 # Initialize MCPServer
 mcp = MCPServer("GSD_AI_Helper")
 
-def get_ro_connection():
-    """Returns a strictly Read-Only connection to the SQLite database."""
-    db_path = os.path.abspath(CONFIG['DB_PATH'])
-    # Ensure Windows paths are formatted correctly for file URIs
-    if os.name == 'nt':
-        db_path = db_path.replace('\\', '/')
-    
-    uri = f"file:{db_path}?mode=ro"
-    conn = sqlite3.connect(uri, uri=True)
-    conn.row_factory = sqlite3.Row
-    return conn
-
-def get_user_id(conn, username: str) -> str:
-    """Helper to resolve a human-readable username into their internal user_id."""
-    username = username.strip().lower()
-    cursor = conn.cursor()
-    cursor.execute("SELECT id FROM users WHERE username = ?", (username,))
-    row = cursor.fetchone()
-    if not row:
-        raise ValueError(f"User '{username}' not found. Please log in via the web interface first to initialize the user.")
-    return row['id']
+def get_user_id_http(username: str) -> str:
+    """Helper to resolve a human-readable username into their internal user_id via HTTP."""
+    res = requests.post(f"{CONFIG['SERVER_URL']}/api/login", json={"username": username}, timeout=5)
+    res.raise_for_status()
+    return res.json()['user_id']
 
 @mcp.tool()
 def get_database_schema(username: str) -> str:
@@ -47,17 +28,15 @@ def get_database_schema(username: str) -> str:
     The LLM MUST call this to understand the schema before generating raw SQL.
     Requires the 'username' to provide context-aware security instructions.
     """
-    conn = get_ro_connection()
     try:
-        user_id = get_user_id(conn, username)
-    except ValueError as e:
-        return str(e)
-    finally:
-        conn.close()
+        user_id = get_user_id_http(username)
+    except Exception as e:
+        return f"Error resolving user: {e}"
 
     try:
-        with open(CONFIG['SCHEMA_PATH'], 'r') as f:
-            schema = f.read()
+        res = requests.get(f"{CONFIG['SERVER_URL']}/api/schema", timeout=5)
+        res.raise_for_status()
+        schema = res.text
             
         instructions = (
             f"-- SCHEMA AND SECURITY INSTRUCTIONS FOR USER '{username}' --\n"
@@ -68,8 +47,8 @@ def get_database_schema(username: str) -> str:
             f"-- Failure to include this check will result in accessing other users' data, which is forbidden.\n\n"
         )
         return instructions + schema
-    except FileNotFoundError:
-        return "Error: schema.sql file not found."
+    except Exception as e:
+        return f"Error fetching schema: {e}"
 
 @mcp.tool()
 def read_gsd_database(username: str, preset: str = None, target_name: str = None, sql_query: str = None) -> str:
@@ -84,71 +63,27 @@ def read_gsd_database(username: str, preset: str = None, target_name: str = None
     
     If no preset matches your complex need, provide a raw SQLite string in 'sql_query'.
     """
-    conn = get_ro_connection()
+    payload = {
+        "username": username,
+        "preset": preset,
+        "target_name": target_name,
+        "sql_query": sql_query
+    }
     try:
-        user_id = get_user_id(conn, username)
-        cursor = conn.cursor()
-        
-        # Base access clause to enforce multi-user boundaries on preset queries
-        access_clause = f"(added_by_uid = '{user_id}' OR project_id IN (SELECT project_id FROM collaborators WHERE user_id = '{user_id}'))"
-        
-        if preset:
-            preset = preset.lower()
-            params = []
-            base_sql = f"SELECT * FROM items WHERE is_deleted = 0 AND {access_clause}"
-            active_only = "AND is_archived = 0"
-            
-            if preset == 'today':
-                sql = f"{base_sql} {active_only} AND checked = 0 AND due_date = date('now', 'localtime')"
-            elif preset == 'inbox':
-                sql = f"{base_sql} {active_only} AND checked = 0 AND (project_id IS NULL OR project_id IN (SELECT id FROM projects WHERE inbox_project = 1))"
-            elif preset == 'overdue':
-                sql = f"{base_sql} {active_only} AND checked = 0 AND due_date < date('now', 'localtime')"
-            elif preset == 'due_next_week':
-                sql = f"{base_sql} {active_only} AND checked = 0 AND due_date BETWEEN date('now', 'localtime') AND date('now', '+7 days', 'localtime')"
-            elif preset == 'completed_last_week':
-                sql = f"{base_sql} AND checked = 1 AND completed_at >= datetime('now', '-7 days', 'localtime')"
-            elif preset == 'by_project':
-                if not target_name:
-                    return "Error: 'target_name' is required for the 'by_project' preset."
-                sql = f"{base_sql} {active_only} AND checked = 0 AND project_id IN (SELECT id FROM projects WHERE name LIKE ?)"
-                params.append(f"%{target_name}%")
-            elif preset == 'by_context':
-                if not target_name:
-                    return "Error: 'target_name' is required for the 'by_context' preset."
-                sql = f"{base_sql} {active_only} AND checked = 0 AND id IN (SELECT item_id FROM item_labels JOIN labels ON labels.id = item_labels.label_id WHERE labels.name LIKE ?)"
-                params.append(f"%{target_name}%")
-            elif preset == 'shared':
-                sql = f"{base_sql} {active_only} AND project_id IN (SELECT project_id FROM collaborators WHERE user_id = ?)"
-                params.append(user_id)
-            elif preset == 'user_filters':
-                sql = f"SELECT name, query FROM saved_filters WHERE user_id = ? AND is_deleted = 0"
-                params.append(user_id)
-            else:
-                return f"Error: Unknown preset '{preset}'"
-            
-            cursor.execute(sql, params)
-            rows = cursor.fetchall()
-            return json.dumps([dict(row) for row in rows], indent=2)
-            
-        elif sql_query:
-            # Raw SQL fallback execution
-            if user_id not in sql_query:
-                return f"Error: Security violation. Your raw SQL query MUST include the user's ID ('{user_id}') to prevent accessing other users' data."
-            
-            cursor.execute(sql_query)
-            rows = cursor.fetchall()
-            return json.dumps([dict(row) for row in rows], indent=2)
-        
-        else:
-            return "Error: Must provide either 'preset' or 'sql_query'."
-            
-    except sqlite3.Error as e:
-        return f"Database Execution Error: {e}"
-    except Exception as e:
-        return f"Error: {e}"
-    finally:
-        conn.close()
+        res = requests.post(f"{CONFIG['SERVER_URL']}/api/query", json=payload, timeout=10)
+        res.raise_for_status()
+        return json.dumps(res.json(), indent=2)
+    except requests.RequestException as e:
+        err = str(e)
+        if e.response is not None:
+            # If the backend returned a 400/403 with a specific JSON error message, surface it cleanly
+            try:
+                err_json = e.response.json()
+                if "error" in err_json:
+                    return f"API Error: {err_json['error']}"
+            except json.JSONDecodeError:
+                err += f" | Response: {e.response.text}"
+        return f"Error connecting to server: {err}"
 
 @mcp.tool()
 def execute_gsd_sync_commands(username: str, commands: list) -> str:
@@ -160,13 +95,10 @@ def execute_gsd_sync_commands(username: str, commands: list) -> str:
         {"type": "item_update", "args": {"id": "existing-uuid", "checked": 1}}
     Requires 'username' to authorize the changes.
     """
-    conn = get_ro_connection()
     try:
-        user_id = get_user_id(conn, username)
-    except ValueError as e:
-        return str(e)
-    finally:
-        conn.close()
+        user_id = get_user_id_http(username)
+    except Exception as e:
+        return f"Error resolving user: {e}"
 
     # Pre-process commands to relieve the LLM of mundane UUID/timestamp generation
     for cmd in commands:
@@ -205,16 +137,10 @@ def execute_gsd_sync_commands(username: str, commands: list) -> str:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="GSD MCP LLM Helper Server")
-    parser.add_argument("--db", default=CONFIG["DB_PATH"], help="Path to master.db")
-    parser.add_argument("--schema", default=CONFIG["SCHEMA_PATH"], help="Path to schema.sql")
+    parser = argparse.ArgumentParser(description="GSD MCP LLM Helper Server (HTTP Only)")
     parser.add_argument("--server", default=CONFIG["SERVER_URL"], help="URL of main GSD server (Flask backend)")
     
-    # MCPServer uses un-parsed standard sys.argv, so we parse known args and leave the rest
     args, unknown = parser.parse_known_args()
-    
-    CONFIG["DB_PATH"] = args.db
-    CONFIG["SCHEMA_PATH"] = args.schema
     CONFIG["SERVER_URL"] = args.server
     
     # Launch standard I/O loop for MCP

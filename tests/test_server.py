@@ -253,3 +253,53 @@ def test_sync_item_archive(client):
     data = res_pruned.get_json()
     items = [u for u in data['updates'] if u.get('type') == 'item' and u.get('id') == item_id]
     assert len(items) == 0
+
+def test_query_endpoint_presets_and_security(client, db_conn):
+    user_res = client.post('/api/login', json={'username': 'query_tester'})
+    user_id = user_res.get_json()['user_id']
+    
+    # Add a task due today bypassing sync to write directly to DB
+    db_conn.execute("""
+        INSERT INTO items (id, content, added_by_uid, is_deleted, is_archived, checked, due_date) 
+        VALUES ('q1', 'Query Task', ?, 0, 0, 0, date('now', 'localtime'))
+    """, (user_id,))
+    db_conn.commit()
+    
+    # 1. Test Preset
+    res = client.post('/api/query', json={'username': 'query_tester', 'preset': 'today'})
+    assert res.status_code == 200
+    data = res.get_json()
+    assert len(data) == 1
+    assert data[0]['id'] == 'q1'
+    
+    # 2. Test Raw SQL Security rejection (missing user_id)
+    res2 = client.post('/api/query', json={
+        'username': 'query_tester', 
+        'sql_query': 'SELECT * FROM items'
+    })
+    assert res2.status_code == 403
+    assert 'Security violation' in res2.get_json()['error']
+    
+    # 3. Test Raw SQL Allowed
+    res3 = client.post('/api/query', json={
+        'username': 'query_tester', 
+        'sql_query': f"SELECT * FROM items WHERE added_by_uid = '{user_id}'"
+    })
+    assert res3.status_code == 200
+    assert len(res3.get_json()) == 1
+
+def test_query_endpoint_mutation_blocked(client):
+    user_res = client.post('/api/login', json={'username': 'hacker'})
+    user_id = user_res.get_json()['user_id']
+    
+    # Attempt to execute a DELETE statement via the query API
+    res = client.post('/api/query', json={
+        'username': 'hacker',
+        'sql_query': f"DELETE FROM items WHERE added_by_uid = '{user_id}'"
+    })
+    
+    # The read-only SQLite connection must throw an OperationalError
+    assert res.status_code == 400
+    error_msg = res.get_json()['error']
+    assert 'Database Execution Error' in error_msg
+    assert 'readonly database' in error_msg.lower()

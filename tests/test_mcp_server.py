@@ -8,107 +8,90 @@ import sys
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 import mcp_server
 
-@pytest.fixture
-def setup_mcp_config(test_app):
-    """
-    Syncs the MCP server's CONFIG with the testing Flask app's CONFIG
-    so they both point to the same temporary SQLite database and schema.
-    """
-    from server import CONFIG as SERVER_CONFIG
-    
-    orig_db = mcp_server.CONFIG['DB_PATH']
-    orig_schema = mcp_server.CONFIG['SCHEMA_PATH']
-    
-    mcp_server.CONFIG['DB_PATH'] = SERVER_CONFIG['DB_PATH']
-    mcp_server.CONFIG['SCHEMA_PATH'] = SERVER_CONFIG['SCHEMA_PATH']
-    mcp_server.CONFIG['SERVER_URL'] = 'http://localhost:8001' # Dummy URL for mock
-    
-    yield
-    
-    # Teardown
-    mcp_server.CONFIG['DB_PATH'] = orig_db
-    mcp_server.CONFIG['SCHEMA_PATH'] = orig_schema
+# A helper to simulate the HTTP responses of the Flask API
+def mock_requests_post(url, json=None, **kwargs):
+    class MockResponse:
+        def __init__(self, data, status_code=200):
+            self._data = data
+            self.status_code = status_code
+            self.text = str(data)
+            
+        def json(self):
+            return self._data
+            
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                from requests.exceptions import HTTPError
+                raise HTTPError(f"HTTP Error {self.status_code}", response=self)
+
+    if url.endswith('/api/login'):
+        return MockResponse({"user_id": "u_mocked", "username": json.get("username")})
+        
+    if url.endswith('/api/query'):
+        if json.get('preset') == 'today':
+            return MockResponse([{"id": "item1", "content": "Mocked Task"}])
+        elif json.get('sql_query'):
+            if "u_mocked" not in json.get('sql_query'):
+                return MockResponse({"error": "Security violation"}, status_code=403)
+            return MockResponse([{"id": "item2", "content": "SQL Task"}])
+            
+    if url.endswith('/api/sync'):
+        return MockResponse({"status": "ok", "processed": ["uuid1"], "updates": []})
+
+    return MockResponse({"error": "Not Found"}, status_code=404)
+
+def mock_requests_get(url, **kwargs):
+    class MockResponse:
+        def __init__(self, text):
+            self.text = text
+        def raise_for_status(self): pass
+
+    if url.endswith('/api/schema'):
+        return MockResponse("CREATE TABLE items (id TEXT);")
 
 
-def test_mcp_get_database_schema(setup_mcp_config, db_conn):
-    # Setup test user
-    db_conn.execute("INSERT INTO users (id, username) VALUES ('u1', 'alice')")
-    db_conn.commit()
-    
+@patch('mcp_server.requests.post', side_effect=mock_requests_post)
+@patch('mcp_server.requests.get', side_effect=mock_requests_get)
+def test_mcp_get_database_schema(mock_get, mock_post):
     res = mcp_server.get_database_schema('alice')
+    # Validates login happens, schema is fetched, and instructions are injected
+    assert mock_post.call_count == 1
+    assert mock_get.call_count == 1
     assert "CREATE TABLE" in res
-    assert "added_by_uid = 'u1'" in res # Checks if security instructions are injected
+    assert "added_by_uid = 'u_mocked'" in res
 
 
-def test_mcp_get_database_schema_unknown_user(setup_mcp_config):
-    res = mcp_server.get_database_schema('unknown_user')
-    assert "not found" in res.lower()
-
-
-def test_mcp_read_gsd_database_presets(setup_mcp_config, db_conn):
-    db_conn.execute("INSERT INTO users (id, username) VALUES ('u2', 'bob')")
-    
-    # Add a task due today for Bob
-    db_conn.execute("""
-        INSERT INTO items (id, content, added_by_uid, is_deleted, is_archived, checked, due_date) 
-        VALUES ('item1', 'Buy groceries', 'u2', 0, 0, 0, date('now', 'localtime'))
-    """)
-    # Add a task due tomorrow (shouldn't show in 'today')
-    db_conn.execute("""
-        INSERT INTO items (id, content, added_by_uid, is_deleted, is_archived, checked, due_date) 
-        VALUES ('item2', 'Future task', 'u2', 0, 0, 0, date('now', '+1 days', 'localtime'))
-    """)
-    db_conn.commit()
-    
+@patch('mcp_server.requests.post', side_effect=mock_requests_post)
+def test_mcp_read_gsd_database_presets(mock_post):
     res_json = mcp_server.read_gsd_database('bob', preset='today')
-    
-    # Verify we got valid JSON and the correct item back
     data = json.loads(res_json)
     assert len(data) == 1
-    assert data[0]['content'] == 'Buy groceries'
-    assert data[0]['id'] == 'item1'
+    assert data[0]['content'] == 'Mocked Task'
 
 
-def test_mcp_read_gsd_database_raw_sql_security(setup_mcp_config, db_conn):
-    db_conn.execute("INSERT INTO users (id, username) VALUES ('u3', 'charlie')")
-    db_conn.commit()
-    
-    # Missing user_id in the query should be rejected
-    malicious_sql = "SELECT * FROM items;"
-    res1 = mcp_server.read_gsd_database('charlie', sql_query=malicious_sql)
-    assert "Security violation" in res1
+@patch('mcp_server.requests.post', side_effect=mock_requests_post)
+def test_mcp_read_gsd_database_raw_sql_security(mock_post):
+    # Missing user_id in the query should be rejected (simulated by our mock)
+    res1 = mcp_server.read_gsd_database('charlie', sql_query="SELECT * FROM items;")
+    assert "API Error: Security violation" in res1
     
     # Including user_id should be accepted
-    safe_sql = "SELECT * FROM items WHERE added_by_uid = 'u3';"
-    res2 = mcp_server.read_gsd_database('charlie', sql_query=safe_sql)
-    assert "Security violation" not in res2
+    res2 = mcp_server.read_gsd_database('charlie', sql_query="SELECT * FROM items WHERE added_by_uid = 'u_mocked';")
     assert isinstance(json.loads(res2), list)
 
 
-@patch('mcp_server.requests.post')
-def test_mcp_execute_sync_commands(mock_post, setup_mcp_config, db_conn):
-    db_conn.execute("INSERT INTO users (id, username) VALUES ('u4', 'dave')")
-    db_conn.commit()
-    
-    # Mock the HTTP response from the Flask backend
-    class MockResponse:
-        def raise_for_status(self): pass
-        def json(self):
-            return {"status": "ok", "processed": ["fake-cmd-uuid"], "updates": []}
-            
-    mock_post.return_value = MockResponse()
-    
+@patch('mcp_server.requests.post', side_effect=mock_requests_post)
+def test_mcp_execute_sync_commands(mock_post):
     commands = [{"type": "item_add", "args": {"content": "New AI Task"}}]
     res = mcp_server.execute_gsd_sync_commands('dave', commands)
     
     assert "Successfully executed commands" in res
-    assert mock_post.called
     
-    # Check the payload sent to requests.post
-    call_args = mock_post.call_args
-    payload = call_args[1]['json']
+    # Extract the payload sent to the /api/sync endpoint (the second call, after login)
+    sync_call_args = mock_post.call_args_list[1]
+    payload = sync_call_args[1]['json']
     
-    assert payload['user_id'] == 'u4'
+    assert payload['user_id'] == 'u_mocked'
     assert len(payload['commands']) == 1
     
     # Verify MCPServer tool injected uuid and created_at automatically
