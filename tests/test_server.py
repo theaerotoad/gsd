@@ -37,7 +37,7 @@ def test_sync_item_add_and_update(client):
 
     item_id = str(uuid.uuid4())
     cmd_add_uuid = str(uuid.uuid4())
-    time_now = datetime.datetime.utcnow().isoformat()
+    time_now = datetime.datetime.now(datetime.timezone.utc).isoformat()
     
     # 1. Add item
     add_payload = {
@@ -70,7 +70,7 @@ def test_sync_item_add_and_update(client):
 
     # 2. Update item
     cmd_update_uuid = str(uuid.uuid4())
-    update_time = (datetime.datetime.utcnow() + datetime.timedelta(seconds=1)).isoformat()
+    update_time = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=1)).isoformat()
     update_payload = {
         'user_id': user_id,
         'sync_token': sync_token,
@@ -99,7 +99,7 @@ def test_sync_lww_stale_update(client):
     user_id = user_res.get_json()['user_id']
     
     item_id = str(uuid.uuid4())
-    time_base = datetime.datetime.utcnow()
+    time_base = datetime.datetime.now(datetime.timezone.utc)
     time_fresh = (time_base + datetime.timedelta(seconds=10)).isoformat()
     time_stale = (time_base - datetime.timedelta(seconds=10)).isoformat()
     
@@ -147,7 +147,7 @@ def test_sync_item_delete(client):
         'commands': [{
             'uuid': str(uuid.uuid4()),
             'type': 'item_add',
-            'created_at': datetime.datetime.utcnow().isoformat(),
+            'created_at': datetime.datetime.now(datetime.timezone.utc).isoformat(),
             'args': {'id': item_id, 'content': 'To be deleted'}
         }]
     })
@@ -159,7 +159,7 @@ def test_sync_item_delete(client):
         'commands': [{
             'uuid': str(uuid.uuid4()),
             'type': 'item_delete',
-            'created_at': datetime.datetime.utcnow().isoformat(),
+            'created_at': datetime.datetime.now(datetime.timezone.utc).isoformat(),
             'args': {'id': item_id}
         }]
     })
@@ -185,7 +185,7 @@ def test_sync_project_share(client):
         'commands': [{
             'uuid': str(uuid.uuid4()),
             'type': 'project_add',
-            'created_at': datetime.datetime.utcnow().isoformat(),
+            'created_at': datetime.datetime.now(datetime.timezone.utc).isoformat(),
             'args': {'id': project_id, 'name': 'Secret Project'}
         }]
     })
@@ -201,7 +201,7 @@ def test_sync_project_share(client):
         'commands': [{
             'uuid': str(uuid.uuid4()),
             'type': 'project_share',
-            'created_at': datetime.datetime.utcnow().isoformat(),
+            'created_at': datetime.datetime.now(datetime.timezone.utc).isoformat(),
             'args': {'id': project_id, 'username': 'grace'}
         }]
     })
@@ -224,7 +224,7 @@ def test_sync_item_archive(client):
         'commands': [{
             'uuid': str(uuid.uuid4()),
             'type': 'item_add',
-            'created_at': datetime.datetime.utcnow().isoformat(),
+            'created_at': datetime.datetime.now(datetime.timezone.utc).isoformat(),
             'args': {'id': item_id, 'content': 'To be archived'}
         }]
     })
@@ -237,7 +237,7 @@ def test_sync_item_archive(client):
         'commands': [{
             'uuid': str(uuid.uuid4()),
             'type': 'item_archive',
-            'created_at': datetime.datetime.utcnow().isoformat(),
+            'created_at': datetime.datetime.now(datetime.timezone.utc).isoformat(),
             'args': {'id': item_id}
         }]
     })

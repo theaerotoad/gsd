@@ -433,7 +433,7 @@ def process_commands(conn, commands, user_id):
                 
                 if updates and item_id:
                     updates.append("updated_at = ?")
-                    params.append(cmd_time or datetime.datetime.utcnow().isoformat())
+                    params.append(cmd_time or datetime.datetime.now(datetime.timezone.utc).isoformat())
                     params.append(item_id)
                     cursor.execute(f"UPDATE items SET {', '.join(updates)} WHERE id = ?", params)
                 
@@ -446,7 +446,7 @@ def process_commands(conn, commands, user_id):
 
             elif cmd_type == 'item_complete':
                 item_id = args.get('id')
-                completed_at = datetime.datetime.utcnow().isoformat()
+                completed_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
                 cursor.execute("UPDATE items SET checked = 1, completed_at = ?, updated_at = ? WHERE id = ?", (completed_at, cmd_time, item_id))
                 cursor.execute("INSERT INTO transaction_log (cmd_uuid, table_affected, row_id, operation) VALUES (?, 'items', ?, 'UPDATE')", (cmd_uuid, item_id))
 
@@ -608,7 +608,7 @@ def get_delta(conn, client_token, user_id):
         changes = cursor.fetchall()
         
         # Date threshold for pruning old completed tasks (7 days ago)
-        prune_date_threshold = (datetime.datetime.utcnow() - datetime.timedelta(days=7)).isoformat()
+        prune_date_threshold = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=7)).isoformat()
         
         for row in changes:
             row_id = row['row_id']
