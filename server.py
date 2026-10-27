@@ -124,8 +124,26 @@ def init_db():
             cursor.execute("UPDATE items SET updated_at = created_at")
             conn.commit()
 
+        # Phase 5: Global Seeding (Ensures API queries work before user edits)
+        sys_projects = [
+            ('00000000-0000-0000-0000-000000000000', 'Inbox', 48),
+            ('00000000-0000-0000-0000-000000000001', 'Personal', 48),
+            ('00000000-0000-0000-0000-000000000002', 'Work', 49)
+        ]
+        for p_id, p_name, p_color in sys_projects:
+            cursor.execute("INSERT OR IGNORE INTO projects (id, name, color, is_deleted) VALUES (?, ?, ?, 0)", (p_id, p_name, p_color))
+
+        sys_labels = [
+            ('00000000-0000-0000-0000-000000000010', 'calls', 30),
+            ('00000000-0000-0000-0000-000000000011', 'errands', 31),
+            ('00000000-0000-0000-0000-000000000012', 'urgent', 32)
+        ]
+        for l_id, l_name, l_color in sys_labels:
+            cursor.execute("INSERT OR IGNORE INTO labels (id, name, color, is_deleted) VALUES (?, ?, ?, 0)", (l_id, l_name, l_color))
+        conn.commit()
+
     except Exception as e:
-        print(f"Migration error: {e}")
+        print(f"Migration/Seeding error: {e}")
     
     conn.close()
 
@@ -484,22 +502,6 @@ def process_commands(conn, commands, user_id):
 
             elif cmd_type == 'project_update':
                 proj_id = args.get('id')
-                
-                # JIT Seeding for system projects
-                if isinstance(proj_id, str) and proj_id.startswith('00000000-0000-0000-0000-'):
-                    cursor.execute("SELECT id FROM projects WHERE id = ?", (proj_id,))
-                    if not cursor.fetchone():
-                        sys_names = {
-                            '00000000-0000-0000-0000-000000000000': ('Inbox', 48),
-                            '00000000-0000-0000-0000-000000000001': ('Personal', 48),
-                            '00000000-0000-0000-0000-000000000002': ('Work', 49)
-                        }
-                        p_name, p_color = sys_names.get(proj_id, ('System Project', 48))
-                        cursor.execute("""
-                            INSERT INTO projects (id, name, color, parent_id, child_order, added_by_uid, is_deleted) 
-                            VALUES (?, ?, ?, NULL, 0, ?, 0)
-                        """, (proj_id, p_name, p_color, user_id))
-                        
                 updates = []
                 params = []
                 for f in ['name', 'color', 'parent_id', 'child_order', 'is_shared', 'is_favorite', 'inbox_project']:
@@ -552,19 +554,6 @@ def process_commands(conn, commands, user_id):
 
             elif cmd_type == 'label_update':
                 lbl_id = args.get('id')
-                
-                # JIT Seeding for system labels
-                if isinstance(lbl_id, str) and lbl_id.startswith('00000000-0000-0000-0000-'):
-                    cursor.execute("SELECT id FROM labels WHERE id = ?", (lbl_id,))
-                    if not cursor.fetchone():
-                        sys_labels = {
-                            '00000000-0000-0000-0000-000000000010': ('calls', 30),
-                            '00000000-0000-0000-0000-000000000011': ('errands', 31),
-                            '00000000-0000-0000-0000-000000000012': ('urgent', 32)
-                        }
-                        l_name, l_color = sys_labels.get(lbl_id, ('System Label', 30))
-                        cursor.execute("INSERT INTO labels (id, name, color, is_deleted) VALUES (?, ?, ?, 0)", (lbl_id, l_name, l_color))
-
                 updates = []
                 params = []
                 for f in ['name', 'color', 'item_order']:
