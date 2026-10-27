@@ -489,10 +489,16 @@ def process_commands(conn, commands, user_id):
                 if isinstance(proj_id, str) and proj_id.startswith('00000000-0000-0000-0000-'):
                     cursor.execute("SELECT id FROM projects WHERE id = ?", (proj_id,))
                     if not cursor.fetchone():
+                        sys_names = {
+                            '00000000-0000-0000-0000-000000000000': ('Inbox', 48),
+                            '00000000-0000-0000-0000-000000000001': ('Personal', 48),
+                            '00000000-0000-0000-0000-000000000002': ('Work', 49)
+                        }
+                        p_name, p_color = sys_names.get(proj_id, ('System Project', 48))
                         cursor.execute("""
                             INSERT INTO projects (id, name, color, parent_id, child_order, added_by_uid, is_deleted) 
-                            VALUES (?, 'System Project', 48, NULL, 0, ?, 0)
-                        """, (proj_id, user_id))
+                            VALUES (?, ?, ?, NULL, 0, ?, 0)
+                        """, (proj_id, p_name, p_color, user_id))
                         
                 updates = []
                 params = []
@@ -551,7 +557,13 @@ def process_commands(conn, commands, user_id):
                 if isinstance(lbl_id, str) and lbl_id.startswith('00000000-0000-0000-0000-'):
                     cursor.execute("SELECT id FROM labels WHERE id = ?", (lbl_id,))
                     if not cursor.fetchone():
-                        cursor.execute("INSERT INTO labels (id, name, color, is_deleted) VALUES (?, 'System Label', 30, 0)", (lbl_id,))
+                        sys_labels = {
+                            '00000000-0000-0000-0000-000000000010': ('calls', 30),
+                            '00000000-0000-0000-0000-000000000011': ('errands', 31),
+                            '00000000-0000-0000-0000-000000000012': ('urgent', 32)
+                        }
+                        l_name, l_color = sys_labels.get(lbl_id, ('System Label', 30))
+                        cursor.execute("INSERT INTO labels (id, name, color, is_deleted) VALUES (?, ?, ?, 0)", (lbl_id, l_name, l_color))
 
                 updates = []
                 params = []
