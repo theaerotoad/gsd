@@ -229,6 +229,13 @@ class SyncEngine extends EventTarget {
                 } else {
                     querySql += " AND project_id IS NULL";
                 }
+
+                // Add time-bound safety check: the spawned task must have been created 
+                // within 2 minutes (120 seconds) of the original task's completion time.
+                if (item.completed_at) {
+                    querySql += " AND abs(strftime('%s', created_at) - strftime('%s', ?)) < 120";
+                    queryParams.push(item.completed_at);
+                }
                 
                 querySql += " ORDER BY created_at DESC LIMIT 1";
                 
