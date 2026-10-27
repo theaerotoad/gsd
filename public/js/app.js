@@ -123,8 +123,24 @@ const App = {
         if(settingsName) settingsName.textContent = username;
     },
 
+    setLoadingState(isLoading, message = "Loading Workspace...", submessage = "Synchronizing local data...") {
+        const overlay = document.getElementById('hydration-overlay');
+        if (!overlay) return;
+        
+        if (isLoading) {
+            const h2 = overlay.querySelector('h2');
+            if (h2) h2.textContent = message;
+            const p = overlay.querySelector('p');
+            if (p) p.textContent = submessage;
+            overlay.classList.remove('hidden');
+        } else {
+            overlay.classList.add('hidden');
+        }
+    },
+
     async startSystem() {
         try {
+            this.setLoadingState(true, "Loading Workspace...", "Synchronizing local data...");
             this.setupSyncStatusListeners();
 
             await dbLocal.init();
@@ -168,6 +184,8 @@ const App = {
         } catch (err) {
             console.error("App init failed:", err);
             this.updateSyncUI('error');
+        } finally {
+            this.setLoadingState(false);
         }
     },
 
@@ -468,7 +486,17 @@ const App = {
             btnForceSync.onclick = () => {
                 document.getElementById('settings-modal').classList.add('hidden');
                 Managers.showConfirm("Rebuild local database from the server? Unsaved offline changes will be lost.", async () => {
-                    await syncEngine.resetAndHydrate();
+                    this.setLoadingState(true, "Rebuilding Database...", "Please wait while we wipe and sync data...");
+                    try {
+                        await syncEngine.resetAndHydrate();
+                        await Sidebar.render();
+                        await nlpProcessor.refresh();
+                        await this.refreshTasks();
+                    } catch (e) {
+                        console.error(e);
+                    } finally {
+                        this.setLoadingState(false);
+                    }
                 });
             };
         }
@@ -606,16 +634,7 @@ const App = {
 
     updateSyncUI(status) {
         const dot = document.getElementById('connection-status');
-        const hydrationOverlay = document.getElementById('hydration-overlay');
         
-        if (hydrationOverlay) {
-            if (status === 'hydrating') {
-                hydrationOverlay.classList.remove('hidden');
-            } else {
-                hydrationOverlay.classList.add('hidden');
-            }
-        }
-
         if(!dot) return;
 
         // Preserve ring/scale classes if an animation is actively running
