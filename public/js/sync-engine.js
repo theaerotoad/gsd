@@ -231,9 +231,9 @@ class SyncEngine extends EventTarget {
                 }
 
                 // Add time-bound safety check: the spawned task must have been created 
-                // within 2 minutes (120 seconds) of the original task's completion time.
+                // within 5 seconds of the original task's completion time.
                 if (item.completed_at) {
-                    querySql += " AND abs(strftime('%s', created_at) - strftime('%s', ?)) < 120";
+                    querySql += " AND abs(strftime('%s', created_at) - strftime('%s', ?)) < 5";
                     queryParams.push(item.completed_at);
                 }
                 
