@@ -391,9 +391,10 @@ class UIRenderer {
             }
 
             if (showTag) {
+                const pColor = CONFIG.COLORS[task.project_color] || '#808080';
                 const projSpan = document.createElement('span');
                 projSpan.className = "text-gray-400 flex items-center gap-1 hover:text-blue-500 hover:underline cursor-pointer pointer-events-auto";
-                projSpan.innerHTML = `<i class="ri-folder-fill"></i> ${task.project_name}`;
+                projSpan.innerHTML = `<i class="ri-folder-fill" style="color: ${pColor}"></i> ${task.project_name}`;
                 projSpan.onclick = (e) => {
                     e.stopPropagation();
                     if (isInboxProject) {
@@ -408,14 +409,16 @@ class UIRenderer {
         
         if (task.label_info) {
             const labels = task.label_info.split(',').map(s => {
-                const [id, name] = s.split(':::');
-                return { id, name };
+                const [id, name, color] = s.split(':::');
+                return { id, name, color };
             }).filter(l => l.name);
 
             labels.forEach(l => {
+                const lColor = CONFIG.COLORS[l.color] || '#808080';
                 const labelSpan = document.createElement('span');
-                labelSpan.className = "text-gtd-red bg-red-50 dark:bg-red-900/20 px-1 rounded flex items-center gap-1 hover:bg-red-100 dark:hover:bg-red-900/40 cursor-pointer pointer-events-auto";
-                labelSpan.innerHTML = `<i class="ri-price-tag-3-line"></i> ${l.name}`;
+                // Removed hardcoded red classes to match system text color[cite: 1]
+                labelSpan.className = "text-gray-500 bg-gray-100 dark:text-gray-400 dark:bg-gray-800/50 px-1 rounded flex items-center gap-1 hover:bg-gray-200 dark:hover:bg-gray-800 cursor-pointer pointer-events-auto";
+                labelSpan.innerHTML = `<i class="ri-price-tag-3-line" style="color: ${lColor}"></i> ${l.name}`;
                 labelSpan.onclick = (e) => {
                     e.stopPropagation();
                     window.dispatchEvent(new CustomEvent('filter-changed', { detail: { type: 'label', id: l.id } }));

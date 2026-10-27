@@ -779,7 +779,7 @@ const App = {
         const sort = orderBy || `i.child_order ASC, i.priority ASC`;
         
         return `
-            SELECT i.*, p.name as project_name, GROUP_CONCAT(l.id || ':::' || l.name) as label_info
+            SELECT i.*, p.name as project_name, p.color as project_color, GROUP_CONCAT(l.id || ':::' || l.name || ':::' || COALESCE(l.color, 48)) as label_info
             FROM items i
             LEFT JOIN projects p ON i.project_id = p.id
             LEFT JOIN item_labels il ON i.id = il.item_id
