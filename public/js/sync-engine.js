@@ -215,6 +215,31 @@ class SyncEngine extends EventTarget {
             }
         }
         
+        // --- INTERCEPT: Undo Recurrence on Uncheck ---
+        if (type === 'item_uncomplete') {
+            const item = await dbLocal.queryOne("SELECT * FROM items WHERE id = ?", [args.id]);
+            if (item && item.rrule) {
+                // Find the spawned active copy (same content, rrule, and project)
+                let querySql = "SELECT id FROM items WHERE content = ? AND rrule = ? AND checked = 0 AND is_deleted = 0";
+                let queryParams = [item.content, item.rrule];
+                
+                if (item.project_id) {
+                    querySql += " AND project_id = ?";
+                    queryParams.push(item.project_id);
+                } else {
+                    querySql += " AND project_id IS NULL";
+                }
+                
+                querySql += " ORDER BY created_at DESC LIMIT 1";
+                
+                const spawned = await dbLocal.queryOne(querySql, queryParams);
+                if (spawned) {
+                    this.log(`Recurrence Undo: Removing spawned copy ${spawned.id}`);
+                    await this.queueCommand('item_delete', { id: spawned.id }, options);
+                }
+            }
+        }
+        
         // --- INTERCEPT: Divergence Check (UPWARDS) ---
         if (type === 'item_update' && args.id && args.project_id !== undefined) {
             const currentItem = await dbLocal.queryOne("SELECT * FROM items WHERE id = ?", [args.id]);
