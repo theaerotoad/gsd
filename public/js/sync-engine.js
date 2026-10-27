@@ -529,7 +529,20 @@ class SyncEngine extends EventTarget {
                 }
             };
 
+            const totalOperations = (res.updates || []).length + (res.deletes || []).length;
+            let processedOperations = 0;
+            const reportProgress = () => {
+                processedOperations++;
+                // Emit progress event every 10 operations to limit UI thrashing, and on the very last item.
+                if (processedOperations % 10 === 0 || processedOperations === totalOperations) {
+                    this.dispatchEvent(new CustomEvent('sync-progress', { 
+                        detail: { current: processedOperations, total: totalOperations } 
+                    }));
+                }
+            };
+
             for (const item of (res.updates || [])) {
+                reportProgress();
                 changed = true;
                 const type = item.type; delete item.type;
                 if (type === 'item') {
@@ -547,6 +560,7 @@ class SyncEngine extends EventTarget {
             }
 
             for (const del of (res.deletes || [])) {
+                reportProgress();
                 changed = true;
                 
                 // Safeguard against invalid server deletes of system folders

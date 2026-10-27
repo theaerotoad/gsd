@@ -405,10 +405,13 @@
     </div>
 
     <div id="hydration-overlay" class="fixed inset-0 z-[100] bg-white/90 dark:bg-black/90 backdrop-blur-sm hidden flex flex-col items-center justify-center transition-opacity duration-300">
-        <div class="flex flex-col items-center gap-4 text-center px-4">
+        <div class="flex flex-col items-center gap-4 text-center px-4 w-full max-w-xs">
             <i class="ri-loader-4-line text-5xl text-gtd-red animate-spin"></i>
             <h2 class="text-xl font-bold text-gray-800 dark:text-gray-100">Syncing Data...</h2>
-            <p class="text-sm text-gray-500">Please wait while we rebuild your local database.</p>
+            <p class="text-sm text-gray-500 w-full truncate">Please wait while we rebuild your local database.</p>
+            <div id="hydration-progress-container" class="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-2.5 mt-2 hidden">
+                <div id="hydration-progress-bar" class="bg-gtd-red h-2.5 rounded-full transition-all duration-200" style="width: 0%"></div>
+            </div>
         </div>
     </div>
 

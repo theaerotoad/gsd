@@ -127,14 +127,21 @@ const App = {
         const overlay = document.getElementById('hydration-overlay');
         if (!overlay) return;
         
+        const progContainer = document.getElementById('hydration-progress-container');
+        const progBar = document.getElementById('hydration-progress-bar');
+
         if (isLoading) {
             const h2 = overlay.querySelector('h2');
             if (h2) h2.textContent = message;
             const p = overlay.querySelector('p');
             if (p) p.textContent = submessage;
+            if (progContainer) progContainer.classList.add('hidden');
+            if (progBar) progBar.style.width = '0%';
             overlay.classList.remove('hidden');
         } else {
             overlay.classList.add('hidden');
+            if (progContainer) progContainer.classList.add('hidden');
+            if (progBar) progBar.style.width = '0%';
         }
     },
 
@@ -589,6 +596,24 @@ const App = {
     setupSyncStatusListeners() {
         dbLocal.addEventListener('initializing', () => this.updateSyncUI('initializing'));
         syncEngine.addEventListener('hydrating', () => this.updateSyncUI('hydrating'));
+        
+        syncEngine.addEventListener('sync-progress', (e) => {
+            const { current, total } = e.detail;
+            const overlay = document.getElementById('hydration-overlay');
+            if (overlay && !overlay.classList.contains('hidden') && total > 0) {
+                const p = overlay.querySelector('p');
+                const percent = Math.round((current / total) * 100);
+                if (p) p.textContent = `Applying changes: ${current} of ${total} (${percent}%)`;
+                
+                const progContainer = document.getElementById('hydration-progress-container');
+                const progBar = document.getElementById('hydration-progress-bar');
+                if (progContainer && progBar) {
+                    progContainer.classList.remove('hidden');
+                    progBar.style.width = `${percent}%`;
+                }
+            }
+        });
+
         syncEngine.addEventListener('status-change', (e) => {
             if (e.detail.status === 'desync') this.isDesynced = true;
             else if (['sse-connected', 'online', 'syncing'].includes(e.detail.status)) {
