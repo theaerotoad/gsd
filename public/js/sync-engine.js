@@ -454,12 +454,18 @@ class SyncEngine extends EventTarget {
 
         try {
             this.isSyncing = true;
-            
+
             const queue = await dbLocal.query("SELECT * FROM sync_queue WHERE status='pending' LIMIT 50");
             const commands = queue.map(r => JSON.parse(r.payload));
 
             if (commands.length > 0) {
                 this.log(`Pushing ${commands.length} commands...`);
+            }
+
+            if (isHydrating) {
+                this.dispatchEvent(new CustomEvent('sync-progress', { 
+                    detail: { phase: 'fetching', message: 'Downloading data from server (this may take a moment)...' } 
+                }));
             }
 
             const response = await fetch(CONFIG.API_SYNC, {

@@ -598,18 +598,23 @@ const App = {
         syncEngine.addEventListener('hydrating', () => this.updateSyncUI('hydrating'));
         
         syncEngine.addEventListener('sync-progress', (e) => {
-            const { current, total } = e.detail;
+            const { current, total, phase, message } = e.detail;
             const overlay = document.getElementById('hydration-overlay');
-            if (overlay && !overlay.classList.contains('hidden') && total > 0) {
+            if (overlay && !overlay.classList.contains('hidden')) {
                 const p = overlay.querySelector('p');
-                const percent = Math.round((current / total) * 100);
-                if (p) p.textContent = `Applying changes: ${current} of ${total} (${percent}%)`;
-                
                 const progContainer = document.getElementById('hydration-progress-container');
                 const progBar = document.getElementById('hydration-progress-bar');
-                if (progContainer && progBar) {
-                    progContainer.classList.remove('hidden');
-                    progBar.style.width = `${percent}%`;
+
+                if (phase === 'fetching') {
+                    if (p) p.textContent = message;
+                    if (progContainer) progContainer.classList.add('hidden');
+                } else if (total > 0) {
+                    const percent = Math.round((current / total) * 100);
+                    if (p) p.textContent = `Applying changes: ${current} of ${total} (${percent}%)`;
+                    if (progContainer && progBar) {
+                        progContainer.classList.remove('hidden');
+                        progBar.style.width = `${percent}%`;
+                    }
                 }
             }
         });
