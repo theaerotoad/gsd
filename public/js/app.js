@@ -606,6 +606,16 @@ const App = {
 
     updateSyncUI(status) {
         const dot = document.getElementById('connection-status');
+        const hydrationOverlay = document.getElementById('hydration-overlay');
+        
+        if (hydrationOverlay) {
+            if (status === 'hydrating') {
+                hydrationOverlay.classList.remove('hidden');
+            } else {
+                hydrationOverlay.classList.add('hidden');
+            }
+        }
+
         if(!dot) return;
 
         // Preserve ring/scale classes if an animation is actively running
