@@ -266,6 +266,14 @@ class SyncEngine extends EventTarget {
         
         const commandArgs = { ...args, id: entityId };
 
+        // --- INTERCEPT: Boolean Null Coercion ---
+        const boolFields = ['inbox_project', 'is_deleted', 'is_archived', 'is_shared', 'is_favorite', 'checked'];
+        for (const k of boolFields) {
+            if (k in commandArgs && (commandArgs[k] === null || commandArgs[k] === false || commandArgs[k] === '0')) {
+                commandArgs[k] = 0;
+            }
+        }
+
         const payload = {
             type: type,
             uuid: cmdUuid,
@@ -493,6 +501,14 @@ class SyncEngine extends EventTarget {
                     // Strip server-only tracking columns
                     delete data.added_by_uid;
                     delete data.section_id;
+
+                    // --- INTERCEPT: Boolean Null Coercion ---
+                    const boolFields = ['inbox_project', 'is_deleted', 'is_archived', 'is_shared', 'is_favorite', 'checked'];
+                    for (const k of boolFields) {
+                        if (k in data && (data[k] === null || data[k] === false || data[k] === '0')) {
+                            data[k] = 0;
+                        }
+                    }
                     
                     // Dynamically filter data against actual local schema to prevent crashes
                     const tableInfo = await dbLocal.query(`PRAGMA table_info(${table})`);
@@ -532,6 +548,13 @@ class SyncEngine extends EventTarget {
 
             for (const del of (res.deletes || [])) {
                 changed = true;
+                
+                // Safeguard against invalid server deletes of system folders
+                if (del.id && typeof del.id === 'string' && del.id.startsWith('00000000-0000-0000-0000-')) {
+                    this.log(`Ignoring server delete for system entity: ${del.id}`);
+                    continue;
+                }
+
                 if(['items','projects','labels', 'saved_filters'].includes(del.table)) {
                     await dbLocal.run(`UPDATE ${del.table} SET is_deleted=1 WHERE id=?`, [del.id]);
                 }

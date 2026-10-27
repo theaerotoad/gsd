@@ -484,9 +484,19 @@ def process_commands(conn, commands, user_id):
 
             elif cmd_type == 'project_update':
                 proj_id = args.get('id')
+                
+                # JIT Seeding for system projects
+                if isinstance(proj_id, str) and proj_id.startswith('00000000-0000-0000-0000-'):
+                    cursor.execute("SELECT id FROM projects WHERE id = ?", (proj_id,))
+                    if not cursor.fetchone():
+                        cursor.execute("""
+                            INSERT INTO projects (id, name, color, parent_id, child_order, added_by_uid, is_deleted) 
+                            VALUES (?, 'System Project', 48, NULL, 0, ?, 0)
+                        """, (proj_id, user_id))
+                        
                 updates = []
                 params = []
-                for f in ['name', 'color', 'parent_id', 'child_order', 'is_shared', 'is_favorite']:
+                for f in ['name', 'color', 'parent_id', 'child_order', 'is_shared', 'is_favorite', 'inbox_project']:
                     if f in args:
                         updates.append(f"{f} = ?")
                         params.append(args[f])
@@ -536,6 +546,13 @@ def process_commands(conn, commands, user_id):
 
             elif cmd_type == 'label_update':
                 lbl_id = args.get('id')
+                
+                # JIT Seeding for system labels
+                if isinstance(lbl_id, str) and lbl_id.startswith('00000000-0000-0000-0000-'):
+                    cursor.execute("SELECT id FROM labels WHERE id = ?", (lbl_id,))
+                    if not cursor.fetchone():
+                        cursor.execute("INSERT INTO labels (id, name, color, is_deleted) VALUES (?, 'System Label', 30, 0)", (lbl_id,))
+
                 updates = []
                 params = []
                 for f in ['name', 'color', 'item_order']:
@@ -654,7 +671,8 @@ def get_delta(conn, client_token, user_id):
                         deletes.append({"id": row_id, "table": table})
 
             elif table == 'projects':
-                if row_id in allowed_projects:
+                is_system_proj = isinstance(row_id, str) and row_id.startswith('00000000-0000-0000-0000-')
+                if row_id in allowed_projects or is_system_proj:
                     cursor.execute("SELECT * FROM projects WHERE id = ?", (row_id,))
                     proj = cursor.fetchone()
                     if proj:
