@@ -151,6 +151,30 @@ def cmd_add(args):
         l_id = get_label_id(client, lname, commands)
         if l_id: label_ids.append(l_id)
         
+    # Parent/Order Resolution
+    parent_id = None
+    if parsed.get('parent_id'):
+        parent_item = resolve_item(client, parsed['parent_id'], user_id)
+        if parent_item:
+            parent_id = parent_item['id']
+            if not parsed.get('project_name') and parent_item.get('project_id'):
+                proj_id = parent_item['project_id']
+                
+    child_order = 0
+    if parsed.get('order_pos'):
+        # For 'bottom', fetch max child_order at this parent/project level and add 1
+        if parsed['order_pos'] == 'bottom':
+            p_clause = f"parent_id = '{parent_id}'" if parent_id else "parent_id IS NULL"
+            proj_clause = f"project_id = '{proj_id}'" if proj_id else "project_id IS NULL"
+            try:
+                res = client.query(f"SELECT MAX(child_order) as mx FROM items WHERE {p_clause} AND {proj_clause}")
+                if res and res[0]['mx'] is not None:
+                    child_order = res[0]['mx'] + 1
+            except:
+                pass
+        elif parsed['order_pos'] == 'top':
+            child_order = -1 # dense ordering naturally handles negatives
+            
     # Build Item Add
     item_id = str(uuid.uuid4())
     cmd = {
@@ -161,6 +185,8 @@ def cmd_add(args):
             "content": parsed['title'],
             "priority": parsed.get('priority') if parsed.get('priority') is not None else 4,
             "project_id": proj_id,
+            "parent_id": parent_id,
+            "child_order": child_order,
             "label_ids": label_ids
         }
     }
@@ -271,6 +297,22 @@ def cmd_mod(args):
         else:
             shared_update_args['due_string'] = None
             shared_update_args['rrule'] = None
+            
+    # Parent Resolution
+    if parsed.get('clear_parent'):
+        shared_update_args['parent_id'] = None
+    elif parsed.get('parent_id'):
+        parent_item = resolve_item(client, parsed['parent_id'], user_id)
+        if parent_item:
+            shared_update_args['parent_id'] = parent_item['id']
+            # Implicitly move to parent's project if we didn't explicitly specify one
+            if not parsed.get('project_name') and parent_item.get('project_id'):
+                shared_update_args['project_id'] = parent_item['project_id']
+                
+    # Order Position
+    if parsed.get('order_pos'):
+        # For multiple items, we'll calculate this dynamically per item in the loop below
+        pass
 
     # Pre-compute Add Labels
     add_label_ids = []
@@ -286,6 +328,22 @@ def cmd_mod(args):
     for item in items:
         update_args = shared_update_args.copy()
         update_args['id'] = item['id']
+        
+        # Calculate dynamic child_order if requested
+        if parsed.get('order_pos'):
+            tgt_parent = update_args.get('parent_id', item.get('parent_id'))
+            tgt_proj = update_args.get('project_id', item.get('project_id'))
+            p_clause = f"parent_id = '{tgt_parent}'" if tgt_parent else "parent_id IS NULL"
+            proj_clause = f"project_id = '{tgt_proj}'" if tgt_proj else "project_id IS NULL"
+            
+            if parsed['order_pos'] == 'bottom':
+                try:
+                    res = client.query(f"SELECT MAX(child_order) as mx FROM items WHERE {p_clause} AND {proj_clause}")
+                    update_args['child_order'] = (res[0]['mx'] + 1) if (res and res[0]['mx'] is not None) else 0
+                except:
+                    update_args['child_order'] = 0
+            elif parsed['order_pos'] == 'top':
+                update_args['child_order'] = -1
         
         # Labels per item
         current_labels = item.get('current_labels')
@@ -389,7 +447,7 @@ def cmd_ls(args):
     
     # We must formulate raw SQL with user isolation safely embedded
     base_sql = """
-        SELECT i.id, i.content, i.priority, i.due_date, p.name as project_name,
+        SELECT i.id, i.content, i.priority, i.due_date, p.name as project_name, i.parent_id,
                (SELECT GROUP_CONCAT(l.name) FROM item_labels il JOIN labels l ON il.label_id = l.id WHERE il.item_id = i.id AND IFNULL(l.is_deleted, 0) = 0) as label_names
         FROM items i 
         LEFT JOIN projects p ON i.project_id = p.id
@@ -424,17 +482,36 @@ def cmd_ls(args):
         print(f"API Error: {results['error']}")
         return
 
-    # Render results (todo.txt inspired formatting)
-    for row in results:
-        short_id = row['id'][:8]
-        pri = f"p{row['priority']}" if row.get('priority') else ""
-        due = f"due:{row['due_date'][:10]}" if row.get('due_date') else ""
-        proj = f"#{row['project_name']}" if row.get('project_name') else ""
-        lbls = " ".join([f"@{l}" for l in row['label_names'].split(',')]) if row.get('label_names') else ""
+    # Build Tree Structure
+    tasks_by_id = {row['id']: dict(row, children=[]) for row in results}
+    roots = []
+    
+    for row in tasks_by_id.values():
+        pid = row.get('parent_id')
+        if pid and pid in tasks_by_id:
+            tasks_by_id[pid]['children'].append(row)
+        else:
+            roots.append(row)
+            
+    def render_node(node, depth=0):
+        short_id = node['id'][:8]
+        pri = f"p{node['priority']}" if node.get('priority') else ""
+        due = f"due:{node['due_date'][:10]}" if node.get('due_date') else ""
+        proj = f"#{node['project_name']}" if node.get('project_name') else ""
+        lbls = " ".join([f"@{l}" for l in node['label_names'].split(',')]) if node.get('label_names') else ""
         
-        # Build line dropping empty segments
-        parts = [short_id, pri, row['content'], proj, lbls, due]
+        prefix = "  " * depth
+        if depth > 0: prefix += "↳ "
+        
+        parts = [f"{prefix}{short_id}", pri, node['content'], proj, lbls, due]
         print(" ".join(filter(None, parts)))
+        
+        for child in node['children']:
+            render_node(child, depth + 1)
+
+    # Render results (todo.txt inspired formatting with hierarchy)
+    for root in roots:
+        render_node(root)
 
 def main():
     parser = argparse.ArgumentParser(prog="gsd", description="GSD Command Line Interface")

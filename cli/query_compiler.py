@@ -40,6 +40,9 @@ class QueryCompiler:
             if field in field_map:
                 order_by = f"i.{field_map[field]} {dir_}"
                 cleaned_query = cleaned_query.replace(sort_match.group(0), '').strip()
+        else:
+            # Default to the UI's dense child_order view unless explicitly overridden
+            order_by = "i.child_order ASC, i.priority ASC"
 
         if not cleaned_query or cleaned_query == 'all':
             return {"sql": "1=1", "params": [], "order_by": order_by}
@@ -259,6 +262,12 @@ class QueryCompiler:
             elif key == 'section':
                 params.append(wild(val))
                 return "i.section_id IN (SELECT id FROM sections WHERE name LIKE ? AND is_deleted=0)"
+            elif key == 'parent':
+                if val.lower() == 'none':
+                    return "i.parent_id IS NULL"
+                # Simple exact match for short or long IDs
+                params.append(f"{val}%")
+                return "i.parent_id LIKE ?"
             elif key == 'search':
                 params.append(f"%{val}%")
                 return "i.content LIKE ?"

@@ -218,8 +218,27 @@ def parse(text, ref_date=None, **kwargs):
         text = text[:clear_match.start()] + ' ' + text[clear_match.end():]
         text = text.strip()
 
+    parent_id = None
+    clear_parent = False
+    parent_match = re.search(r'(?:^|\s)parent:([a-zA-Z0-9\-]+|none|clear)(?:\s|$)', text, re.IGNORECASE)
+    if parent_match:
+        val = parent_match.group(1).lower()
+        if val in ['none', 'clear']:
+            clear_parent = True
+        else:
+            parent_id = parent_match.group(1)
+        text = text[:parent_match.start()] + ' ' + text[parent_match.end():]
+        text = text.strip()
+
+    order_pos = None
+    order_match = re.search(r'(?:^|\s)(top|bottom)(?:\s|$)', text, re.IGNORECASE)
+    if order_match:
+        order_pos = order_match.group(1).lower()
+        text = text[:order_match.start()] + ' ' + text[order_match.end():]
+        text = text.strip()
+
     trigger_match = re.search(r'\b(on|due|every|today|tomorrow|next|starting|starts|this|last)\b', text, re.IGNORECASE)
-    if not trigger_match and not clear_due_date:
+    if not trigger_match and not clear_due_date and not parent_match and not order_match:
         return {
             'title': text,
             'due_date': None,
@@ -228,6 +247,9 @@ def parse(text, ref_date=None, **kwargs):
             'project_name': project_name,
             'label_add': label_add,
             'label_remove': label_remove,
+            'parent_id': parent_id,
+            'clear_parent': clear_parent,
+            'order_pos': order_pos,
             'clear_due_date': clear_due_date,
             'meta': {'original': original_text, 'date_text_matches': []}
         }
@@ -327,6 +349,9 @@ def parse(text, ref_date=None, **kwargs):
         'project_name': project_name,
         'label_add': label_add,
         'label_remove': label_remove,
+        'parent_id': parent_id,
+        'clear_parent': clear_parent,
+        'order_pos': order_pos,
         'clear_due_date': clear_due_date,
         'meta': {
             'original': original_text,
