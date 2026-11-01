@@ -238,6 +238,55 @@ class TestCliCommands:
         assert cmds[0]["args"]["project_id"] == "c-subwork-1"
 
     @patch('gsd.ApiClient')
+    def test_cmd_add_with_parent_and_order(self, MockClient, mock_cache):
+        mock_client = MockClient.return_value
+        mock_client.login.return_value = "user-123"
+        mock_client.get_cached_metadata.return_value = {"projects": [], "labels": []}
+        
+        # Mock resolve_item finding the parent and calculating bottom order
+        def mock_query(sql):
+            if "LIKE 'p-123%'" in sql:
+                return [{"id": "p-123-full", "project_id": "proj-1", "current_labels": ""}]
+            if "MAX(child_order)" in sql:
+                return [{"mx": 5}]
+            return []
+            
+        mock_client.query.side_effect = mock_query
+        
+        args = Namespace(text="Child task parent:p-123 bottom", command="add")
+        gsd.cmd_add(args)
+        
+        cmds = mock_client.sync_commands.call_args[0][0]
+        assert len(cmds) == 1
+        assert cmds[0]["args"]["parent_id"] == "p-123-full"
+        assert cmds[0]["args"]["project_id"] == "proj-1"  # Inherits from parent
+        assert cmds[0]["args"]["child_order"] == 6  # 5 + 1
+
+    @patch('gsd.ApiClient')
+    def test_cmd_mod_parent_and_order(self, MockClient, mock_cache):
+        mock_client = MockClient.return_value
+        mock_client.login.return_value = "user-123"
+        mock_client.get_cached_metadata.return_value = {"projects": [], "labels": []}
+        
+        def mock_query(sql):
+            if "LIKE 'child1%'" in sql:
+                return [{"id": "child1-full", "parent_id": None, "project_id": None, "current_labels": ""}]
+            if "LIKE 'new-parent%'" in sql:
+                return [{"id": "new-parent-full", "project_id": "proj-2", "current_labels": ""}]
+            return []
+            
+        mock_client.query.side_effect = mock_query
+        
+        args = Namespace(id="child1", text=["parent:new-parent", "top"], command="mod")
+        gsd.cmd_mod(args)
+        
+        cmds = mock_client.sync_commands.call_args[0][0]
+        assert len(cmds) == 1
+        assert cmds[0]["args"]["parent_id"] == "new-parent-full"
+        assert cmds[0]["args"]["project_id"] == "proj-2"
+        assert cmds[0]["args"]["child_order"] == -1
+
+    @patch('gsd.ApiClient')
     def test_cmd_add_ambiguous_project_aborts(self, MockClient, mock_cache, capsys):
         mock_client = MockClient.return_value
         mock_client.login.return_value = "user-123"

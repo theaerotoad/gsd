@@ -77,6 +77,17 @@ class TestTokenizerDateAndRecurrence:
         assert result["title"] == "buy milk"
         assert result["priority"] == 1
 
+    def test_parse_parent_and_order(self):
+        res1 = parse("do laundry parent:chores123 top")
+        assert res1["parent_id"] == "chores123"
+        assert res1["order_pos"] == "top"
+        assert res1["title"] == "do laundry"
+        
+        res2 = parse("do laundry parent:none bottom")
+        assert res2["clear_parent"] is True
+        assert res2["order_pos"] == "bottom"
+        assert res2["title"] == "do laundry"
+
 
 class TestParserTriggerRules:
     """Equivalent to parser.test.ts - Parser Trigger Rules & Complex Title Preservation"""
