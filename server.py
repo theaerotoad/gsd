@@ -640,7 +640,57 @@ def get_delta(conn, client_token, user_id):
     cursor.execute("SELECT project_id FROM collaborators WHERE user_id = ?", (user_id,))
     allowed_projects = set([r['project_id'] for r in cursor.fetchall()])
 
-    if client_token < server_token:
+    prune_date_threshold = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=7)).isoformat()
+
+    if client_token == 0:
+        # --- FULL SYNC ---
+        # 1. Items
+        cursor.execute("SELECT * FROM items WHERE is_deleted = 0 AND is_archived = 0")
+        for item in cursor.fetchall():
+            # Prune old completed tasks
+            if item['checked'] == 1 and item['completed_at'] and item['completed_at'] < prune_date_threshold:
+                continue
+            pid = item['project_id']
+            # Access Check: Item in Shared Project OR Private Item owned by user
+            if (pid and pid in allowed_projects) or (item['added_by_uid'] == user_id):
+                i_dict = dict(item)
+                cursor.execute("SELECT label_id FROM item_labels WHERE item_id = ?", (item['id'],))
+                i_dict['label_ids'] = [r['label_id'] for r in cursor.fetchall()]
+                i_dict['type'] = 'item'
+                updates.append(i_dict)
+
+        # 2. Projects
+        cursor.execute("SELECT * FROM projects")
+        for proj in cursor.fetchall():
+            is_system_proj = isinstance(proj['id'], str) and proj['id'].startswith('00000000-0000-0000-0000-')
+            # Soft-deleted user projects are skipped, but we MUST send soft-deleted system seeds 
+            # so fresh clients overwrite their local default seeds to hide them.
+            if proj['is_deleted'] == 1 and not is_system_proj:
+                continue
+            if proj['id'] in allowed_projects or is_system_proj:
+                p_dict = dict(proj)
+                p_dict['type'] = 'project'
+                updates.append(p_dict)
+
+        # 3. Labels
+        cursor.execute("SELECT * FROM labels")
+        for lbl in cursor.fetchall():
+            is_system_lbl = isinstance(lbl['id'], str) and lbl['id'].startswith('00000000-0000-0000-0000-')
+            if lbl['is_deleted'] == 1 and not is_system_lbl:
+                continue
+            l_dict = dict(lbl)
+            l_dict['type'] = 'label'
+            updates.append(l_dict)
+
+        # 4. Filters
+        cursor.execute("SELECT * FROM saved_filters WHERE user_id = ? AND is_deleted = 0", (user_id,))
+        for filt in cursor.fetchall():
+            f_dict = dict(filt)
+            f_dict['type'] = 'saved_filter'
+            updates.append(f_dict)
+            
+    elif client_token < server_token:
+        # --- DELTA SYNC ---
         cursor.execute("""
             SELECT row_id, table_affected, MAX(id) as last_log_id, operation
             FROM transaction_log 
@@ -650,33 +700,20 @@ def get_delta(conn, client_token, user_id):
         
         changes = cursor.fetchall()
         
-        # Date threshold for pruning old completed tasks (7 days ago)
-        prune_date_threshold = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=7)).isoformat()
-        
         for row in changes:
             row_id = row['row_id']
             table = row['table_affected']
             op = row['operation']
             
-            # Pruning: A fresh client doesn't need to know about deletions
             if op == 'DELETE':
-                if client_token != 0:
-                    deletes.append({"id": row_id, "table": table})
+                deletes.append({"id": row_id, "table": table})
                 continue
 
             if table == 'items':
                 cursor.execute("SELECT * FROM items WHERE id = ?", (row_id,))
                 item = cursor.fetchone()
                 if item:
-                    # Initial Sync Pruning
-                    if client_token == 0:
-                        if item['is_deleted'] == 1 or item['is_archived'] == 1:
-                            continue
-                        if item['checked'] == 1 and item['completed_at'] and item['completed_at'] < prune_date_threshold:
-                            continue
-
                     pid = item['project_id']
-                    # Access Check: Item in Shared Project OR Private Item owned by user
                     if (pid and pid in allowed_projects) or (item['added_by_uid'] == user_id):
                         i_dict = dict(item)
                         cursor.execute("SELECT label_id FROM item_labels WHERE item_id = ?", (row_id,))
@@ -684,11 +721,9 @@ def get_delta(conn, client_token, user_id):
                         i_dict['type'] = 'item'
                         updates.append(i_dict)
                     else:
-                        if client_token != 0:
-                            deletes.append({"id": row_id, "table": table})
-                else:
-                    if client_token != 0:
                         deletes.append({"id": row_id, "table": table})
+                else:
+                    deletes.append({"id": row_id, "table": table})
 
             elif table == 'projects':
                 is_system_proj = isinstance(row_id, str) and row_id.startswith('00000000-0000-0000-0000-')
@@ -696,24 +731,18 @@ def get_delta(conn, client_token, user_id):
                     cursor.execute("SELECT * FROM projects WHERE id = ?", (row_id,))
                     proj = cursor.fetchone()
                     if proj:
-                        if client_token == 0 and proj['is_deleted'] == 1:
-                            continue
                         p_dict = dict(proj)
                         p_dict['type'] = 'project'
                         updates.append(p_dict)
                     else:
-                        if client_token != 0:
-                            deletes.append({"id": row_id, "table": table})
-                else:
-                    if client_token != 0:
                         deletes.append({"id": row_id, "table": table})
+                else:
+                    deletes.append({"id": row_id, "table": table})
 
             elif table == 'labels':
                 cursor.execute("SELECT * FROM labels WHERE id = ?", (row_id,))
                 lbl = cursor.fetchone()
                 if lbl:
-                    if client_token == 0 and lbl['is_deleted'] == 1:
-                        continue
                     l_dict = dict(lbl)
                     l_dict['type'] = 'label'
                     updates.append(l_dict)
@@ -722,8 +751,6 @@ def get_delta(conn, client_token, user_id):
                 cursor.execute("SELECT * FROM saved_filters WHERE id = ?", (row_id,))
                 filt = cursor.fetchone()
                 if filt and filt['user_id'] == user_id:
-                    if client_token == 0 and filt['is_deleted'] == 1:
-                        continue
                     f_dict = dict(filt)
                     f_dict['type'] = 'saved_filter'
                     updates.append(f_dict)

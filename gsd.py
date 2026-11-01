@@ -70,16 +70,18 @@ def get_project_id(client, proj_name, commands=None):
         return None
 
     metadata = client.get_cached_metadata()
+    projects = [p for p in metadata.get('projects', []) if not p.get('is_deleted')]
     try:
-        proj_id = _find(proj_name_lower, metadata.get('projects', []))
+        proj_id = _find(proj_name_lower, projects)
     except ValueError as e:
         print(f"Error: {e}")
         return False
         
     if not proj_id:
         metadata = client.fetch_metadata()
+        projects = [p for p in metadata.get('projects', []) if not p.get('is_deleted')]
         try:
-            proj_id = _find(proj_name_lower, metadata.get('projects', []))
+            proj_id = _find(proj_name_lower, projects)
         except ValueError as e:
             print(f"Error: {e}")
             return False
@@ -104,11 +106,13 @@ def get_label_id(client, label_name, commands=None):
         return None
 
     metadata = client.get_cached_metadata()
-    l_id = _find(lname_lower, metadata.get('labels', []))
+    labels = [l for l in metadata.get('labels', []) if not l.get('is_deleted')]
+    l_id = _find(lname_lower, labels)
     
     if not l_id:
         metadata = client.fetch_metadata()
-        l_id = _find(lname_lower, metadata.get('labels', []))
+        labels = [l for l in metadata.get('labels', []) if not l.get('is_deleted')]
+        l_id = _find(lname_lower, labels)
         
     if not l_id and commands is not None:
         l_id = str(uuid.uuid4())
@@ -433,8 +437,9 @@ def cmd_mod(args):
         labels_changed = False
         
         # Removes
+        active_labels = [l for l in metadata.get('labels', []) if not l.get('is_deleted')]
         for lname_lower in remove_label_names:
-            for l in metadata.get('labels', []):
+            for l in active_labels:
                 if l.get('name', '').lower() == lname_lower:
                     if l.get('id') in label_ids:
                         label_ids.remove(l.get('id'))
@@ -517,7 +522,7 @@ def cmd_proj(args):
 
     SYSTEM_INBOX_ID = '00000000-0000-0000-0000-000000000000'
     metadata = client.get_cached_metadata()
-    projects = metadata.get('projects', [])
+    projects = [p for p in metadata.get('projects', []) if not p.get('is_deleted')]
 
     action = args.proj_cmd
 
@@ -685,7 +690,7 @@ def cmd_label(args):
         return
 
     metadata = client.get_cached_metadata()
-    labels = metadata.get('labels', [])
+    labels = [l for l in metadata.get('labels', []) if not l.get('is_deleted')]
 
     action = args.label_cmd
 
