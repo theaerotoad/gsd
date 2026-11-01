@@ -163,7 +163,7 @@ def cmd_mod(args):
     raw_str = " ".join([args.id] + args.text).strip()
     
     # Isolate comma-separated IDs from the rest of the text
-    m = re.match(r'^([a-fA-F0-9\-]+(?:\s*,\s*[a-fA-F0-9\-]+)*)(?:\s+(.*))?$', raw_str)
+    m = re.match(r'^([a-zA-Z0-9\-]+(?:\s*,\s*[a-zA-Z0-9\-]+)*)(?:\s+(.*))?$', raw_str)
     if not m:
         print("Error: Could not parse IDs and modification text. Format: gsd mod id1, id2 +@label p1")
         return
