@@ -507,6 +507,175 @@ def cmd_rm(args):
     print(f"Task deleted: {args.id}")
 
 
+def cmd_proj(args):
+    client = ApiClient()
+    try:
+        user_id = client.login()
+    except Exception as e:
+        print(f"Error authenticating: {e}")
+        return
+
+    SYSTEM_INBOX_ID = '00000000-0000-0000-0000-000000000000'
+    metadata = client.get_cached_metadata()
+    projects = metadata.get('projects', [])
+
+    action = args.proj_cmd
+
+    if action == "ls":
+        tasks_by_id = {p['id']: dict(p, children=[]) for p in projects if p['id'] != SYSTEM_INBOX_ID}
+        roots = []
+        for p in sorted(tasks_by_id.values(), key=lambda x: x.get('child_order', 0)):
+            pid = p.get('parent_id')
+            if pid and pid in tasks_by_id:
+                tasks_by_id[pid]['children'].append(p)
+            else:
+                roots.append(p)
+
+        def render_node(node, depth=0):
+            prefix = "  " * depth
+            if depth > 0: prefix += "↳ "
+            print(f"{prefix}#{node['name']}")
+            for child in sorted(node['children'], key=lambda x: x.get('child_order', 0)):
+                render_node(child, depth + 1)
+
+        for root in roots:
+            render_node(root)
+            
+    elif action == "add":
+        name = args.name.replace('#', '')
+        if name.lower() == 'inbox':
+            print("Error: Cannot create a project named 'Inbox'.")
+            return
+            
+        parent_id = None
+        if args.parent:
+            parent_id = get_project_id(client, args.parent)
+            if parent_id == SYSTEM_INBOX_ID:
+                print("Error: Inbox cannot have sub-projects.")
+                return
+            if parent_id is False: return # Ambiguous
+            
+        proj_id = str(uuid.uuid4())
+        cmd = {
+            "type": "project_add",
+            "uuid": str(uuid.uuid4()),
+            "args": {"id": proj_id, "name": name, "parent_id": parent_id}
+        }
+        
+        try:
+            client.sync_commands([cmd])
+            if os.path.exists(Config.CACHE_FILE): os.remove(Config.CACHE_FILE)
+            print(f"Project '{name}' created.")
+        except Exception as e:
+            print(f"Error creating project: {e}")
+
+    elif action == "rm":
+        proj_id = get_project_id(client, args.name)
+        if proj_id == SYSTEM_INBOX_ID:
+            print("Error: Cannot delete Inbox.")
+            return
+        if proj_id is False: return
+        if not proj_id:
+            print(f"Error: Project '{args.name}' not found.")
+            return
+            
+        cmd = {
+            "type": "project_delete",
+            "uuid": str(uuid.uuid4()),
+            "args": {"id": proj_id}
+        }
+        try:
+            client.sync_commands([cmd])
+            if os.path.exists(Config.CACHE_FILE): os.remove(Config.CACHE_FILE)
+            print(f"Project deleted.")
+        except Exception as e:
+            print(f"Error deleting project: {e}")
+
+    elif action == "mod":
+        target = get_project_id(client, args.name)
+        if target == SYSTEM_INBOX_ID:
+            print("Error: Cannot modify Inbox.")
+            return
+        if target is False: return
+        if not target:
+            print(f"Error: Project '{args.name}' not found.")
+            return
+
+        text = " ".join(args.text).strip()
+        parsed = parse(text)
+        commands = []
+        update_args = {"id": target}
+        
+        if parsed.get('title'):
+            new_name = parsed['title'].replace('#', '')
+            if new_name: update_args['name'] = new_name
+            
+        target_obj = next((p for p in projects if p['id'] == target), None)
+        
+        if parsed.get('clear_parent'):
+            update_args['parent_id'] = None
+        elif parsed.get('parent_id'):
+            # The parser thinks it's a short_id for an item, but the user passed a project name.
+            # We must resolve it via get_project_id.
+            raw_parent_str = text[text.lower().find("parent:")+7:].split()[0]
+            new_parent_id = get_project_id(client, raw_parent_str)
+            if new_parent_id == SYSTEM_INBOX_ID:
+                print("Error: Inbox cannot have sub-projects.")
+                return
+            if new_parent_id is False: return
+            if new_parent_id: update_args['parent_id'] = new_parent_id
+
+        # Sibling Reordering
+        if parsed.get('order_pos') or parsed.get('order_before') or parsed.get('order_after'):
+            tgt_parent = update_args.get('parent_id', target_obj.get('parent_id') if target_obj else None)
+            siblings = [p for p in projects if p.get('parent_id') == tgt_parent and p['id'] != target]
+            siblings.sort(key=lambda x: x.get('child_order', 0))
+            sibling_ids = [s['id'] for s in siblings]
+            
+            insert_idx = len(sibling_ids)
+            
+            if parsed.get('order_pos') == 'top':
+                insert_idx = 0
+            elif parsed.get('order_pos') == 'bottom':
+                insert_idx = len(sibling_ids)
+            elif parsed.get('order_before') or parsed.get('order_after'):
+                rel_str = parsed.get('order_before') or parsed.get('order_after')
+                rel_id = get_project_id(client, rel_str)
+                if rel_id in sibling_ids:
+                    insert_idx = sibling_ids.index(rel_id)
+                    if parsed.get('order_after'): insert_idx += 1
+                    
+            sibling_ids.insert(insert_idx, target)
+            
+            for i, sid in enumerate(sibling_ids):
+                if sid == target:
+                    update_args['child_order'] = i
+                else:
+                    old_order = next((s.get('child_order', 0) for s in siblings if s['id'] == sid), None)
+                    if old_order != i:
+                        commands.append({
+                            "type": "project_update",
+                            "uuid": str(uuid.uuid4()),
+                            "args": {"id": sid, "child_order": i}
+                        })
+                        
+        if len(update_args) > 1:
+            commands.append({
+                "type": "project_update",
+                "uuid": str(uuid.uuid4()),
+                "args": update_args
+            })
+            
+        if commands:
+            try:
+                client.sync_commands(commands)
+                if os.path.exists(Config.CACHE_FILE): os.remove(Config.CACHE_FILE)
+                print(f"Project updated.")
+            except Exception as e:
+                print(f"Error updating project: {e}")
+        else:
+            print("No modifications detected.")
+
 def cmd_ls(args):
     """
     Evaluates filter text through the query compiler and displays 
@@ -627,6 +796,23 @@ def main():
     edit_parser = subparsers.add_parser("edit", help="Edit the text/title of a task")
     edit_parser.add_argument("id", help="Task ID (short UUID)")
     edit_parser.add_argument("text", nargs=argparse.REMAINDER, help="The new task title")
+    
+    # The 'proj' command
+    proj_parser = subparsers.add_parser("proj", help="Manage projects")
+    proj_subparsers = proj_parser.add_subparsers(dest="proj_cmd", required=True)
+    
+    proj_ls = proj_subparsers.add_parser("ls", help="List all projects in a tree")
+    
+    proj_add = proj_subparsers.add_parser("add", help="Add a new project")
+    proj_add.add_argument("name", help="Project name (e.g. #NewProject)")
+    proj_add.add_argument("--parent", help="Parent project name (e.g. #Work)")
+    
+    proj_rm = proj_subparsers.add_parser("rm", help="Delete a project")
+    proj_rm.add_argument("name", help="Project name")
+    
+    proj_mod = proj_subparsers.add_parser("mod", help="Modify a project")
+    proj_mod.add_argument("name", help="Target project name")
+    proj_mod.add_argument("text", nargs=argparse.REMAINDER, help="Modifications (e.g. 'NewName parent:#Work top')")
 
     args = parser.parse_args()
     
@@ -644,6 +830,8 @@ def main():
         cmd_mod(args)
     elif args.command == "edit":
         cmd_edit(args)
+    elif args.command == "proj":
+        cmd_proj(args)
 
 if __name__ == "__main__":
     main()

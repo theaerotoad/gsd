@@ -436,6 +436,58 @@ class TestCliCommands:
         assert cmds[1]["args"]["priority"] == 1
 
     @patch('gsd.ApiClient')
+    def test_cmd_proj_add_and_rm(self, MockClient, mock_cache):
+        mock_client = MockClient.return_value
+        mock_client.login.return_value = "user-123"
+        mock_client.get_cached_metadata.return_value = {
+            "projects": [{"id": "p-123", "name": "work"}],
+            "labels": []
+        }
+        
+        args = Namespace(command="proj", proj_cmd="add", name="subwork", parent="work")
+        gsd.cmd_proj(args)
+        
+        cmds = mock_client.sync_commands.call_args[0][0]
+        assert len(cmds) == 1
+        assert cmds[0]["type"] == "project_add"
+        assert cmds[0]["args"]["name"] == "subwork"
+        assert cmds[0]["args"]["parent_id"] == "p-123"
+        
+        args = Namespace(command="proj", proj_cmd="rm", name="work")
+        gsd.cmd_proj(args)
+        
+        cmds = mock_client.sync_commands.call_args[0][0]
+        assert len(cmds) == 1
+        assert cmds[0]["type"] == "project_delete"
+        assert cmds[0]["args"]["id"] == "p-123"
+
+    @patch('gsd.ApiClient')
+    def test_cmd_proj_mod_order_and_nesting(self, MockClient, mock_cache):
+        mock_client = MockClient.return_value
+        mock_client.login.return_value = "user-123"
+        
+        mock_client.get_cached_metadata.return_value = {
+            "projects": [
+                {"id": "p-123", "name": "work", "parent_id": None, "child_order": 0},
+                {"id": "p-456", "name": "personal", "parent_id": None, "child_order": 1},
+                {"id": "p-789", "name": "hobby", "parent_id": None, "child_order": 2}
+            ],
+            "labels": []
+        }
+        
+        # Nest hobby under work, and put it before personal? Actually we'll just put it top
+        args = Namespace(command="proj", proj_cmd="mod", name="hobby", text=["parent:work", "top"])
+        gsd.cmd_proj(args)
+        
+        cmds = mock_client.sync_commands.call_args[0][0]
+        # Should just be one update since it has no siblings under 'work' yet
+        assert len(cmds) == 1
+        assert cmds[0]["type"] == "project_update"
+        assert cmds[0]["args"]["id"] == "p-789"
+        assert cmds[0]["args"]["parent_id"] == "p-123"
+        assert cmds[0]["args"]["child_order"] == 0
+
+    @patch('gsd.ApiClient')
     def test_cmd_edit(self, MockClient):
         mock_client = MockClient.return_value
         mock_client.login.return_value = "user-123"
