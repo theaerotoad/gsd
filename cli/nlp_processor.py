@@ -193,7 +193,7 @@ def parse(text, ref_date=None, **kwargs):
     original_text = text
 
     # Extract Priority
-    priority = 4
+    priority = None
     p_match = re.search(r'(?:^|\s)p([1-4])(?:\s|$)', text, re.IGNORECASE)
     if p_match:
         priority = int(p_match.group(1))
@@ -208,24 +208,39 @@ def parse(text, ref_date=None, **kwargs):
         text = text[:proj_match.start()] + ' ' + text[proj_match.end():]
         text = text.strip()
 
-    # Extract Labels
-    label_names = []
-    for l_match in re.finditer(r'(?:^|\s)@(\w[\w-]*)', text):
-        if l_match.group(1) not in label_names:
-            label_names.append(l_match.group(1))
-    text = re.sub(r'(?:^|\s)@(\w[\w-]*)', ' ', text)
+    # Extract Labels (+/-)
+    label_add = []
+    label_remove = []
+    for l_match in re.finditer(r'(?:^|\s)([+-])?@(\w[\w-]*)', text):
+        action = l_match.group(1)
+        lname = l_match.group(2)
+        if action == '-':
+            if lname not in label_remove: label_remove.append(lname)
+        else:
+            if lname not in label_add: label_add.append(lname)
+    text = re.sub(r'(?:^|\s)[+-]?@(\w[\w-]*)', ' ', text)
     text = re.sub(r'\s+', ' ', text).strip()
+    
+    # Extract clear due date flag
+    clear_due_date = False
+    clear_match = re.search(r'\b(no due date|remove due date|clear due date)\b', text, re.IGNORECASE)
+    if clear_match:
+        clear_due_date = True
+        text = text[:clear_match.start()] + ' ' + text[clear_match.end():]
+        text = text.strip()
 
     # Strictly require a trigger word to parse dates, mimicking Web UI behavior
     trigger_match = re.search(r'\b(on|due|every|today|tomorrow|next|starting|starts|this|last)\b', text, re.IGNORECASE)
-    if not trigger_match:
+    if not trigger_match and not clear_due_date:
         return {
             'title': text,
             'due_date': None,
             'recurrence': None,
             'priority': priority,
             'project_name': project_name,
-            'label_names': label_names,
+            'label_add': label_add,
+            'label_remove': label_remove,
+            'clear_due_date': clear_due_date,
             'meta': {'original': original_text, 'date_text_matches': []}
         }
 
@@ -326,7 +341,9 @@ def parse(text, ref_date=None, **kwargs):
         'recurrence': rec_obj,
         'priority': priority,
         'project_name': project_name,
-        'label_names': label_names,
+        'label_add': label_add,
+        'label_remove': label_remove,
+        'clear_due_date': clear_due_date,
         'meta': {
             'original': original_text,
             'date_text_matches': [m[2] for m in matches_to_remove]

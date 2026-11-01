@@ -7,11 +7,20 @@ from cli.query_compiler import QueryCompiler
 from cli.nlp_processor import parse
 from cli.config import Config
 
-def resolve_short_id(client, short_id, user_id):
+def resolve_item(client, short_id, user_id):
     # Prevent SQL injection via short_id
     safe_short = short_id.replace("'", "").replace("%", "")
     
-    sql = f"SELECT id FROM items WHERE id LIKE '{safe_short}%' AND IFNULL(is_deleted, 0) = 0 AND (added_by_uid = '{user_id}' OR project_id IN (SELECT project_id FROM collaborators WHERE user_id = '{user_id}')) LIMIT 2"
+    sql = f"""
+        SELECT i.*, 
+               (SELECT GROUP_CONCAT(label_id) FROM item_labels WHERE item_id = i.id) as current_labels 
+        FROM items i 
+        WHERE i.id LIKE '{safe_short}%' 
+          AND IFNULL(i.is_deleted, 0) = 0 
+          AND IFNULL(i.is_archived, 0) = 0 
+          AND (i.added_by_uid = '{user_id}' OR i.project_id IN (SELECT project_id FROM collaborators WHERE user_id = '{user_id}')) 
+        LIMIT 2
+    """
     res = client.query(sql)
     
     if isinstance(res, dict) and "error" in res:
@@ -23,7 +32,11 @@ def resolve_short_id(client, short_id, user_id):
     if len(res) > 1:
         print(f"Error: Multiple tasks match ID prefix {short_id}. Please provide more characters.")
         return None
-    return res[0]['id']
+    return res[0]
+
+def resolve_short_id(client, short_id, user_id):
+    item = resolve_item(client, short_id, user_id)
+    return item['id'] if item else None
 
 def cmd_add(args):
     client = ApiClient()
@@ -61,7 +74,7 @@ def cmd_add(args):
     
     # Resolve Labels
     label_ids = []
-    for lname in parsed.get('label_names', []):
+    for lname in parsed.get('label_add', []):
         lname_lower = lname.lower()
         l_id = None
         for l in metadata.get('labels', []):
@@ -85,7 +98,7 @@ def cmd_add(args):
         "args": {
             "id": item_id,
             "content": parsed['title'],
-            "priority": parsed.get('priority', 4),
+            "priority": parsed.get('priority') if parsed.get('priority') is not None else 4,
             "project_id": proj_id,
             "label_ids": label_ids
         }
@@ -132,6 +145,124 @@ def cmd_undo(args):
         "args": {"id": full_id}
     }])
     print(f"Task uncompleted: {args.id}")
+
+def cmd_mod(args):
+    client = ApiClient()
+    try:
+        user_id = client.login()
+    except Exception as e:
+        print(f"Error authenticating: {e}")
+        return
+        
+    item = resolve_item(client, args.id, user_id)
+    if not item: return
+    
+    parsed = parse(args.text)
+    metadata = client.get_cached_metadata()
+    commands = []
+    
+    update_args = {"id": item['id']}
+    
+    # Title
+    if parsed.get('title'):
+        update_args['content'] = parsed['title']
+        
+    # Priority
+    if parsed.get('priority') is not None:
+        update_args['priority'] = parsed['priority']
+        
+    # Project
+    if parsed.get('project_name'):
+        SYSTEM_INBOX_ID = '00000000-0000-0000-0000-000000000000'
+        proj_name_lower = parsed['project_name'].lower()
+        if proj_name_lower in ['inbox', 'none', 'clear']:
+            update_args['project_id'] = SYSTEM_INBOX_ID
+        else:
+            proj_id = None
+            for p in metadata.get('projects', []):
+                if p.get('name', '').lower() == proj_name_lower:
+                    proj_id = p.get('id')
+                    break
+            if not proj_id:
+                proj_id = str(uuid.uuid4())
+                commands.append({
+                    "type": "project_add",
+                    "uuid": str(uuid.uuid4()),
+                    "args": {"id": proj_id, "name": parsed['project_name']}
+                })
+            update_args['project_id'] = proj_id
+    
+    # Due Date
+    if parsed.get('clear_due_date'):
+        update_args['due_date'] = None
+        update_args['due_string'] = None
+        update_args['rrule'] = None
+    elif parsed.get('due_date'):
+        update_args['due_date'] = parsed['due_date'].isoformat()
+        if parsed.get('recurrence'):
+            update_args['due_string'] = parsed['recurrence'].get('text')
+            update_args['rrule'] = parsed['recurrence'].get('rrule_string')
+        else:
+            update_args['due_string'] = None
+            update_args['rrule'] = None
+
+    # Labels
+    current_labels = item.get('current_labels')
+    label_ids = set(current_labels.split(',')) if current_labels else set()
+    
+    labels_changed = False
+    
+    # Removes
+    for lname in parsed.get('label_remove', []):
+        lname_lower = lname.lower()
+        for l in metadata.get('labels', []):
+            if l.get('name', '').lower() == lname_lower:
+                if l.get('id') in label_ids:
+                    label_ids.remove(l.get('id'))
+                    labels_changed = True
+                break
+                
+    # Adds
+    for lname in parsed.get('label_add', []):
+        lname_lower = lname.lower()
+        l_id = None
+        for l in metadata.get('labels', []):
+            if l.get('name', '').lower() == lname_lower:
+                l_id = l.get('id')
+                break
+        if not l_id:
+            l_id = str(uuid.uuid4())
+            commands.append({
+                "type": "label_add",
+                "uuid": str(uuid.uuid4()),
+                "args": {"id": l_id, "name": lname}
+            })
+        if l_id not in label_ids:
+            label_ids.add(l_id)
+            labels_changed = True
+
+    if labels_changed:
+        update_args['label_ids'] = list(label_ids)
+
+    # Check if any changes were made beyond the 'id'
+    if len(update_args) > 1:
+        commands.append({
+            "type": "item_update",
+            "uuid": str(uuid.uuid4()),
+            "args": update_args
+        })
+        
+    if commands:
+        try:
+            client.sync_commands(commands)
+            if len(commands) > 1 and os.path.exists(Config.CACHE_FILE):
+                os.remove(Config.CACHE_FILE)
+            print(f"Task updated: {item['id'][:8]}")
+        except Exception as e:
+            print(f"Error updating task: {e}")
+    else:
+        print("No modifications detected.")
+
 
 def cmd_rm(args):
     client = ApiClient()
@@ -287,6 +418,11 @@ def main():
     mv_parser = subparsers.add_parser("mv", help="Move a task to a different project (or Inbox)")
     mv_parser.add_argument("id", help="Task ID (short UUID)")
     mv_parser.add_argument("project", help="Project name (e.g. '#work' or 'inbox')")
+    
+    # The 'mod' command
+    mod_parser = subparsers.add_parser("mod", help="Modify an existing task using natural language")
+    mod_parser.add_argument("id", help="Task ID (short UUID)")
+    mod_parser.add_argument("text", help="Modifications (e.g. '+@urgent -@calls p1 due tomorrow' or new title)")
 
     args = parser.parse_args()
     
@@ -302,6 +438,8 @@ def main():
         cmd_rm(args)
     elif args.command == "mv":
         cmd_mv(args)
+    elif args.command == "mod":
+        cmd_mod(args)
 
 if __name__ == "__main__":
     main()

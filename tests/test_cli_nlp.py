@@ -63,6 +63,14 @@ class TestTokenizerDateAndRecurrence:
         assert result["recurrence"] is None
         assert result["title"] == "buy cheddar cheese"
 
+    def test_parse_modifications(self):
+        result = parse("update title +@calls -@errands p1 clear due date")
+        assert "calls" in result["label_add"]
+        assert "errands" in result["label_remove"]
+        assert result["priority"] == 1
+        assert result["clear_due_date"] is True
+        assert result["title"] == "update title"
+
 
 class TestParserTriggerRules:
     """Equivalent to parser.test.ts - Parser Trigger Rules & Complex Title Preservation"""

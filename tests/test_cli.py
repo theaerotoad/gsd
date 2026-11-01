@@ -223,6 +223,41 @@ class TestCliCommands:
         assert cmds[0]["type"] == "item_delete"
 
     @patch('gsd.ApiClient')
+    def test_cmd_mod(self, MockClient, mock_cache):
+        mock_client = MockClient.return_value
+        mock_client.login.return_value = "user-123"
+        
+        # We need to return an item dict for resolve_item
+        mock_client.query.return_value = [{
+            "id": "full-uuid-1234",
+            "content": "Old title",
+            "priority": 4,
+            "project_id": "old-proj",
+            "current_labels": "lbl-errands"
+        }]
+        mock_client.get_cached_metadata.return_value = {
+            "projects": [{"id": "proj-uuid", "name": "work"}],
+            "labels": [{"id": "lbl-errands", "name": "errands"}, {"id": "lbl-calls", "name": "calls"}]
+        }
+        
+        args = Namespace(id="full", text="New title #work p1 +@calls -@errands remove due date", command="mod")
+        gsd.cmd_mod(args)
+        
+        cmds = mock_client.sync_commands.call_args[0][0]
+        assert len(cmds) == 1
+        item_cmd = cmds[0]
+        assert item_cmd["type"] == "item_update"
+        assert item_cmd["args"]["id"] == "full-uuid-1234"
+        assert item_cmd["args"]["content"] == "New title"
+        assert item_cmd["args"]["priority"] == 1
+        assert item_cmd["args"]["project_id"] == "proj-uuid"
+        assert item_cmd["args"]["due_date"] is None
+        
+        # Check label modifications
+        assert "lbl-calls" in item_cmd["args"]["label_ids"]
+        assert "lbl-errands" not in item_cmd["args"]["label_ids"]
+
+    @patch('gsd.ApiClient')
     def test_cmd_mv(self, MockClient):
         mock_client = MockClient.return_value
         mock_client.login.return_value = "user-123"
