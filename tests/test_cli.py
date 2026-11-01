@@ -1,0 +1,201 @@
+import pytest
+import os
+from unittest.mock import patch, MagicMock
+from argparse import Namespace
+from datetime import datetime
+
+from cli.config import Config
+from cli.api_client import ApiClient
+from cli.query_compiler import QueryCompiler
+import gsd
+
+@pytest.fixture
+def mock_cache(tmp_path):
+    """Overrides the cache file location to use a temporary directory during tests."""
+    cache_path = tmp_path / "gsd_cache.json"
+    with patch('cli.config.Config.CACHE_FILE', str(cache_path)):
+        yield cache_path
+
+class TestApiClient:
+    @patch('cli.api_client.requests.post')
+    def test_api_login(self, mock_post):
+        mock_post.return_value.json.return_value = {"user_id": "test-uuid-123", "username": "testuser"}
+        mock_post.return_value.raise_for_status = MagicMock()
+        
+        client = ApiClient()
+        client.username = "testuser"
+        uid = client.login()
+        
+        assert uid == "test-uuid-123"
+        mock_post.assert_called_once()
+        assert "api/login" in mock_post.call_args[0][0]
+        assert mock_post.call_args[1]["json"]["username"] == "testuser"
+
+    @patch('cli.api_client.requests.post')
+    def test_api_query(self, mock_post):
+        mock_post.return_value.json.return_value = [{"id": "item-123", "content": "Test Item"}]
+        mock_post.return_value.raise_for_status = MagicMock()
+        
+        client = ApiClient()
+        client.user_id = "test-uuid-123"
+        client.username = "testuser"
+        
+        res = client.query("SELECT * FROM items")
+        assert len(res) == 1
+        assert res[0]["id"] == "item-123"
+        
+        payload = mock_post.call_args[1]["json"]
+        assert payload["sql_query"] == "SELECT * FROM items"
+
+    @patch('cli.api_client.requests.post')
+    def test_api_sync_commands(self, mock_post):
+        mock_post.return_value.json.return_value = {"status": "ok"}
+        mock_post.return_value.raise_for_status = MagicMock()
+        
+        client = ApiClient()
+        client.user_id = "test-uuid-123"
+        
+        cmds = [{"type": "item_complete", "args": {"id": "123"}}]
+        client.sync_commands(cmds)
+        
+        payload = mock_post.call_args[1]["json"]
+        assert payload["commands"] == cmds
+        assert payload["user_id"] == "test-uuid-123"
+
+
+class TestQueryCompiler:
+    def test_compile_basic_filter(self):
+        qc = QueryCompiler()
+        qc.set_context("user-123")
+        res = qc.compile("#work & p1")
+        
+        sql = res["sql"]
+        assert "project_id IN" in sql
+        assert "priority = ?" in sql
+        # p1 compiles to priority 4 in DB lookup logic
+        assert 4 in res["params"]
+        assert "%work%" in res["params"]
+
+    def test_compile_date_filter(self):
+        qc = QueryCompiler()
+        res = qc.compile("due:today")
+        
+        sql = res["sql"]
+        assert "due_date LIKE ?" in sql
+        
+        today_str = datetime.now().strftime('%Y-%m-%d')
+        assert any(today_str in str(p) for p in res["params"])
+
+    def test_compile_empty(self):
+        qc = QueryCompiler()
+        res = qc.compile("")
+        assert res["sql"] == "1=1"
+        assert res["params"] == []
+
+
+class TestCliCommands:
+    @patch('gsd.ApiClient')
+    def test_cmd_ls(self, MockClient, capsys):
+        mock_client = MockClient.return_value
+        mock_client.login.return_value = "user-123"
+        mock_client.query.return_value = [
+            {
+                "id": "uuid12345678", 
+                "content": "Buy milk", 
+                "priority": 1, 
+                "project_name": "Groceries", 
+                "due_date": "2026-11-02T12:00:00"
+            }
+        ]
+        
+        args = Namespace(filter="active", command="ls")
+        gsd.cmd_ls(args)
+        
+        captured = capsys.readouterr()
+        # Verify 8-char truncation
+        assert "uuid1234" in captured.out
+        assert "Buy milk" in captured.out
+        assert "#Groceries" in captured.out
+        assert "p1" in captured.out
+        assert "due:2026-11-02" in captured.out
+
+    @patch('gsd.ApiClient')
+    def test_cmd_add(self, MockClient, mock_cache):
+        mock_client = MockClient.return_value
+        mock_client.login.return_value = "user-123"
+        mock_client.get_cached_metadata.return_value = {
+            "projects": [{"id": "proj-uuid", "name": "work"}],
+            "labels": [{"id": "lbl-uuid", "name": "urgent"}]
+        }
+        
+        # Test NLP parsing passed directly to API client execution
+        args = Namespace(text="Fix bug #work @urgent p2 due tomorrow")
+        gsd.cmd_add(args)
+        
+        mock_client.sync_commands.assert_called_once()
+        cmds = mock_client.sync_commands.call_args[0][0]
+        
+        assert len(cmds) == 1
+        item_cmd = cmds[0]
+        assert item_cmd["type"] == "item_add"
+        assert item_cmd["args"]["content"] == "Fix bug"
+        assert item_cmd["args"]["project_id"] == "proj-uuid"
+        assert "lbl-uuid" in item_cmd["args"]["label_ids"]
+        assert item_cmd["args"]["priority"] == 2
+        assert "due_date" in item_cmd["args"]
+
+    @patch('gsd.ApiClient')
+    def test_cmd_add_new_project_and_label(self, MockClient, mock_cache):
+        mock_client = MockClient.return_value
+        mock_client.login.return_value = "user-123"
+        mock_client.get_cached_metadata.return_value = {
+            "projects": [],
+            "labels": []
+        }
+        
+        args = Namespace(text="New thing #unknown @newlabel")
+        gsd.cmd_add(args)
+        
+        mock_client.sync_commands.assert_called_once()
+        cmds = mock_client.sync_commands.call_args[0][0]
+        
+        # Should generate project_add, label_add, AND item_add
+        assert len(cmds) == 3
+        types = [c["type"] for c in cmds]
+        assert "project_add" in types
+        assert "label_add" in types
+        assert "item_add" in types
+
+    @patch('gsd.ApiClient')
+    def test_cmd_do(self, MockClient):
+        mock_client = MockClient.return_value
+        mock_client.login.return_value = "user-123"
+        mock_client.query.return_value = [{"id": "full-uuid-1234"}]
+        
+        args = Namespace(id="full-uu", command="do")
+        gsd.cmd_do(args)
+        
+        # Verify query was called to resolve short ID
+        mock_client.query.assert_called_once()
+        sql = mock_client.query.call_args[0][0]
+        assert "LIKE 'full-uu%'" in sql
+        
+        # Verify complete command was sent
+        mock_client.sync_commands.assert_called_once()
+        cmds = mock_client.sync_commands.call_args[0][0]
+        assert len(cmds) == 1
+        assert cmds[0]["type"] == "item_complete"
+        assert cmds[0]["args"]["id"] == "full-uuid-1234"
+
+    @patch('gsd.ApiClient')
+    def test_cmd_rm(self, MockClient):
+        mock_client = MockClient.return_value
+        mock_client.login.return_value = "user-123"
+        mock_client.query.return_value = [{"id": "full-uuid-1234"}]
+        
+        args = Namespace(id="full", command="rm")
+        gsd.cmd_rm(args)
+        
+        mock_client.sync_commands.assert_called_once()
+        cmds = mock_client.sync_commands.call_args[0][0]
+        assert cmds[0]["type"] == "item_delete"
