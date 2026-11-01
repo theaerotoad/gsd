@@ -46,7 +46,12 @@ def cmd_add(args):
         print(f"Error authenticating: {e}")
         return
 
-    parsed = parse(args.text)
+    text = " ".join(args.text).strip() if isinstance(args.text, list) else str(args.text or "").strip()
+    if not text:
+        print("Error: Task description is required.")
+        return
+
+    parsed = parse(text)
     metadata = client.get_cached_metadata()
     commands = []
     
@@ -154,10 +159,15 @@ def cmd_mod(args):
         print(f"Error authenticating: {e}")
         return
         
+    text = " ".join(args.text).strip() if isinstance(args.text, list) else str(args.text or "").strip()
+    if not text:
+        print("Error: Modifications text is required.")
+        return
+        
     item = resolve_item(client, args.id, user_id)
     if not item: return
     
-    parsed = parse(args.text)
+    parsed = parse(text)
     metadata = client.get_cached_metadata()
     commands = []
     
@@ -345,7 +355,8 @@ def cmd_ls(args):
     
     # We must formulate raw SQL with user isolation safely embedded
     base_sql = """
-        SELECT i.id, i.content, i.priority, i.due_date, p.name as project_name 
+        SELECT i.id, i.content, i.priority, i.due_date, p.name as project_name,
+               (SELECT GROUP_CONCAT(l.name) FROM item_labels il JOIN labels l ON il.label_id = l.id WHERE il.item_id = i.id AND IFNULL(l.is_deleted, 0) = 0) as label_names
         FROM items i 
         LEFT JOIN projects p ON i.project_id = p.id
     """
@@ -385,9 +396,10 @@ def cmd_ls(args):
         pri = f"p{row['priority']}" if row.get('priority') else ""
         due = f"due:{row['due_date'][:10]}" if row.get('due_date') else ""
         proj = f"#{row['project_name']}" if row.get('project_name') else ""
+        lbls = " ".join([f"@{l}" for l in row['label_names'].split(',')]) if row.get('label_names') else ""
         
         # Build line dropping empty segments
-        parts = [short_id, pri, row['content'], proj, due]
+        parts = [short_id, pri, row['content'], proj, lbls, due]
         print(" ".join(filter(None, parts)))
 
 def main():
@@ -400,7 +412,7 @@ def main():
     
     # The 'add' command
     add_parser = subparsers.add_parser("add", help="Add a new task using natural language")
-    add_parser.add_argument("text", help="Task description (e.g. 'Buy milk #groceries p2 due tomorrow')")
+    add_parser.add_argument("text", nargs=argparse.REMAINDER, help="Task description (e.g. 'Buy milk #groceries p2 due tomorrow')")
     
     # The 'do' command
     do_parser = subparsers.add_parser("do", help="Mark a task as complete")
@@ -422,7 +434,7 @@ def main():
     # The 'mod' command
     mod_parser = subparsers.add_parser("mod", help="Modify an existing task using natural language")
     mod_parser.add_argument("id", help="Task ID (short UUID)")
-    mod_parser.add_argument("text", help="Modifications (e.g. '+@urgent -@calls p1 due tomorrow' or new title)")
+    mod_parser.add_argument("text", nargs=argparse.REMAINDER, help="Modifications (e.g. '+@urgent -@calls p1 due tomorrow' or new title)")
 
     args = parser.parse_args()
     

@@ -107,7 +107,8 @@ class TestCliCommands:
                 "content": "Buy milk", 
                 "priority": 1, 
                 "project_name": "Groceries", 
-                "due_date": "2026-11-02T12:00:00"
+                "due_date": "2026-11-02T12:00:00",
+                "label_names": "urgent,store"
             }
         ]
         
@@ -127,6 +128,7 @@ class TestCliCommands:
         assert "#Groceries" in captured.out
         assert "p1" in captured.out
         assert "due:2026-11-02" in captured.out
+        assert "@urgent @store" in captured.out
 
     @patch('gsd.ApiClient')
     def test_cmd_add(self, MockClient, mock_cache):
@@ -254,6 +256,34 @@ class TestCliCommands:
         assert item_cmd["args"]["due_date"] is None
         
         # Check label modifications
+        assert "lbl-calls" in item_cmd["args"]["label_ids"]
+        assert "lbl-errands" not in item_cmd["args"]["label_ids"]
+
+    @patch('gsd.ApiClient')
+    def test_cmd_mod_list_text(self, MockClient, mock_cache):
+        # tests that nargs=argparse.REMAINDER list format is parsed properly
+        mock_client = MockClient.return_value
+        mock_client.login.return_value = "user-123"
+        
+        mock_client.query.return_value = [{
+            "id": "full-uuid-1234",
+            "content": "Old title",
+            "priority": 4,
+            "project_id": "old-proj",
+            "current_labels": "lbl-errands"
+        }]
+        mock_client.get_cached_metadata.return_value = {
+            "projects": [],
+            "labels": [{"id": "lbl-errands", "name": "errands"}, {"id": "lbl-calls", "name": "calls"}]
+        }
+        
+        # Argparse provides REMAINDER as a list of strings
+        args = Namespace(id="full", text=["-@errands", "+@calls"], command="mod")
+        gsd.cmd_mod(args)
+        
+        cmds = mock_client.sync_commands.call_args[0][0]
+        assert len(cmds) == 1
+        item_cmd = cmds[0]
         assert "lbl-calls" in item_cmd["args"]["label_ids"]
         assert "lbl-errands" not in item_cmd["args"]["label_ids"]
 
