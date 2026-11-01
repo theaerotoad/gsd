@@ -488,6 +488,42 @@ class TestCliCommands:
         assert cmds[0]["args"]["child_order"] == 0
 
     @patch('gsd.ApiClient')
+    def test_cmd_proj_rm_inbox_blocked(self, MockClient, mock_cache, capsys):
+        mock_client = MockClient.return_value
+        mock_client.login.return_value = "user-123"
+        mock_client.get_cached_metadata.return_value = {"projects": [], "labels": []}
+        
+        args = Namespace(command="proj", proj_cmd="rm", name="inbox")
+        gsd.cmd_proj(args)
+        
+        # Verify it safely aborted without making sync changes
+        mock_client.sync_commands.assert_not_called()
+        captured = capsys.readouterr()
+        assert "Cannot delete Inbox" in captured.out
+
+    @patch('gsd.ApiClient')
+    def test_cmd_proj_rm_success_messaging(self, MockClient, mock_cache, capsys):
+        mock_client = MockClient.return_value
+        mock_client.login.return_value = "user-123"
+        mock_client.get_cached_metadata.return_value = {
+            "projects": [{"id": "p-123", "name": "work"}],
+            "labels": []
+        }
+        
+        args = Namespace(command="proj", proj_cmd="rm", name="work")
+        gsd.cmd_proj(args)
+        
+        cmds = mock_client.sync_commands.call_args[0][0]
+        assert len(cmds) == 1
+        assert cmds[0]["type"] == "project_delete"
+        assert cmds[0]["args"]["id"] == "p-123"
+        
+        # Verify the new descriptive messaging is printed
+        captured = capsys.readouterr()
+        assert "Project deleted" in captured.out
+        assert "moved to the Inbox" in captured.out
+
+    @patch('gsd.ApiClient')
     def test_cmd_edit(self, MockClient):
         mock_client = MockClient.return_value
         mock_client.login.return_value = "user-123"
