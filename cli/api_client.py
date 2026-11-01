@@ -62,10 +62,16 @@ class ApiClient:
             
         return cache_data
     
-    def get_cached_metadata(self):
-        """Returns cached metadata or fetches if missing."""
-        if not os.path.exists(Config.CACHE_FILE):
+    def get_cached_metadata(self, force_refresh=False):
+        """Returns cached metadata or fetches if missing or stale."""
+        import time
+        if force_refresh or not os.path.exists(Config.CACHE_FILE):
             return self.fetch_metadata()
+            
+        # Refresh if cache is older than 10 minutes
+        if (time.time() - os.path.getmtime(Config.CACHE_FILE)) > 600:
+            return self.fetch_metadata()
+
         with open(Config.CACHE_FILE, 'r') as f:
             return json.load(f)
 

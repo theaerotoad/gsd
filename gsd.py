@@ -521,10 +521,10 @@ def cmd_proj(args):
         return
 
     SYSTEM_INBOX_ID = '00000000-0000-0000-0000-000000000000'
-    metadata = client.get_cached_metadata()
-    projects = [p for p in metadata.get('projects', []) if not p.get('is_deleted')]
-
     action = args.proj_cmd
+    
+    metadata = client.get_cached_metadata(force_refresh=(action == "ls"))
+    projects = [p for p in metadata.get('projects', []) if not p.get('is_deleted')]
 
     if action == "ls":
         tasks_by_id = {p['id']: dict(p, children=[]) for p in projects if p['id'] != SYSTEM_INBOX_ID}
@@ -689,10 +689,9 @@ def cmd_label(args):
         print(f"Error authenticating: {e}")
         return
 
-    metadata = client.get_cached_metadata()
-    labels = [l for l in metadata.get('labels', []) if not l.get('is_deleted')]
-
     action = args.label_cmd
+    metadata = client.get_cached_metadata(force_refresh=(action == "ls"))
+    labels = [l for l in metadata.get('labels', []) if not l.get('is_deleted')]
 
     if action == "ls":
         for l in sorted(labels, key=lambda x: x.get('item_order', 0)):

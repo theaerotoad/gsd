@@ -179,19 +179,6 @@ class DBLocal extends EventTarget {
             }
         }
 
-        // 3. Default Data (if empty)
-        const pCount = await this.queryOne("SELECT count(*) as c FROM projects WHERE is_deleted = 0 AND inbox_project = 0");
-        if (pCount.c === 0) {
-            // Create default projects
-            await this.exec("INSERT INTO projects (id, name, color, added_by_uid) VALUES (?, 'Personal', 48, ?)", 
-                ["00000000-0000-0000-0000-000000000001", uid]);
-            await this.exec("INSERT INTO projects (id, name, color, added_by_uid) VALUES (?, 'Work', 49, ?)", 
-                ["00000000-0000-0000-0000-000000000002", uid]);
-                
-            await this.exec("INSERT OR IGNORE INTO labels (id, name, color) VALUES (?, 'calls', 30)", ["00000000-0000-0000-0000-000000000010"]);
-            await this.exec("INSERT OR IGNORE INTO labels (id, name, color) VALUES (?, 'errands', 31)", ["00000000-0000-0000-0000-000000000011"]);
-            await this.exec("INSERT OR IGNORE INTO labels (id, name, color) VALUES (?, 'urgent', 32)", ["00000000-0000-0000-0000-000000000012"]);
-        }
     }
 
     async exec(sql, bind = []) {
