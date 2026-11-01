@@ -160,6 +160,9 @@ def cmd_add(args):
             if not parsed.get('project_name') and parent_item.get('project_id'):
                 proj_id = parent_item['project_id']
                 
+    # Build Item Add (Generate ID early so we can use it in sibling shifting)
+    item_id = str(uuid.uuid4())
+    
     child_order = 0
     if parsed.get('order_pos'):
         # For 'bottom', fetch max child_order at this parent/project level and add 1
@@ -167,7 +170,7 @@ def cmd_add(args):
             p_clause = f"parent_id = '{parent_id}'" if parent_id else "parent_id IS NULL"
             proj_clause = f"project_id = '{proj_id}'" if proj_id else "project_id IS NULL"
             try:
-                res = client.query(f"SELECT MAX(child_order) as mx FROM items WHERE {p_clause} AND {proj_clause}")
+                res = client.query(f"SELECT MAX(child_order) as mx FROM items WHERE {p_clause} AND {proj_clause} AND IFNULL(is_deleted, 0) = 0")
                 if res and res[0]['mx'] is not None:
                     child_order = res[0]['mx'] + 1
             except:
@@ -175,8 +178,44 @@ def cmd_add(args):
         elif parsed['order_pos'] == 'top':
             child_order = -1 # dense ordering naturally handles negatives
             
-    # Build Item Add
-    item_id = str(uuid.uuid4())
+    elif parsed.get('order_before') or parsed.get('order_after'):
+        target_id_str = parsed.get('order_before') or parsed.get('order_after')
+        target_item = resolve_item(client, target_id_str, user_id)
+        if target_item:
+            if not parsed.get('parent_id') and not parsed.get('clear_parent'):
+                parent_id = target_item.get('parent_id')
+            if not parsed.get('project_name'):
+                proj_id = target_item.get('project_id')
+                
+            p_clause = f"parent_id = '{parent_id}'" if parent_id else "parent_id IS NULL"
+            proj_clause = f"project_id = '{proj_id}'" if proj_id else "project_id IS NULL"
+            
+            try:
+                siblings = client.query(f"SELECT id, child_order FROM items WHERE {p_clause} AND {proj_clause} AND IFNULL(is_deleted, 0) = 0 AND IFNULL(is_archived, 0) = 0 ORDER BY child_order ASC, priority ASC")
+                if isinstance(siblings, list):
+                    sibling_ids = [s['id'] for s in siblings]
+                    
+                    insert_idx = len(sibling_ids)
+                    if target_item['id'] in sibling_ids:
+                        insert_idx = sibling_ids.index(target_item['id'])
+                        if parsed.get('order_after'):
+                            insert_idx += 1
+                            
+                    sibling_ids.insert(insert_idx, item_id)
+                    
+                    for i, sid in enumerate(sibling_ids):
+                        if sid == item_id:
+                            child_order = i
+                        else:
+                            old_order = next((s['child_order'] for s in siblings if s['id'] == sid), None)
+                            if old_order != i:
+                                commands.append({
+                                    "type": "item_update",
+                                    "uuid": str(uuid.uuid4()),
+                                    "args": {"id": sid, "child_order": i}
+                                })
+            except Exception as e:
+                pass
     cmd = {
         "type": "item_add",
         "uuid": str(uuid.uuid4()),
@@ -338,13 +377,55 @@ def cmd_mod(args):
             
             if parsed['order_pos'] == 'bottom':
                 try:
-                    res = client.query(f"SELECT MAX(child_order) as mx FROM items WHERE {p_clause} AND {proj_clause}")
+                    res = client.query(f"SELECT MAX(child_order) as mx FROM items WHERE {p_clause} AND {proj_clause} AND IFNULL(is_deleted, 0) = 0")
                     update_args['child_order'] = (res[0]['mx'] + 1) if (res and res[0]['mx'] is not None) else 0
                 except:
                     update_args['child_order'] = 0
             elif parsed['order_pos'] == 'top':
                 update_args['child_order'] = -1
-        
+                
+        elif parsed.get('order_before') or parsed.get('order_after'):
+            target_id_str = parsed.get('order_before') or parsed.get('order_after')
+            target_item = resolve_item(client, target_id_str, user_id)
+            if target_item:
+                if 'parent_id' not in update_args and not parsed.get('clear_parent'):
+                    update_args['parent_id'] = target_item.get('parent_id')
+                if 'project_id' not in update_args:
+                    update_args['project_id'] = target_item.get('project_id')
+                    
+                tgt_parent = update_args.get('parent_id')
+                tgt_proj = update_args.get('project_id')
+                
+                p_clause = f"parent_id = '{tgt_parent}'" if tgt_parent else "parent_id IS NULL"
+                proj_clause = f"project_id = '{tgt_proj}'" if tgt_proj else "project_id IS NULL"
+                
+                try:
+                    siblings = client.query(f"SELECT id, child_order FROM items WHERE {p_clause} AND {proj_clause} AND IFNULL(is_deleted, 0) = 0 AND IFNULL(is_archived, 0) = 0 ORDER BY child_order ASC, priority ASC")
+                    if isinstance(siblings, list):
+                        sibling_ids = [s['id'] for s in siblings if s['id'] != item['id']]
+                        
+                        insert_idx = len(sibling_ids)
+                        if target_item['id'] in sibling_ids:
+                            insert_idx = sibling_ids.index(target_item['id'])
+                            if parsed.get('order_after'):
+                                insert_idx += 1
+                                
+                        sibling_ids.insert(insert_idx, item['id'])
+                        
+                        for i, sid in enumerate(sibling_ids):
+                            if sid == item['id']:
+                                update_args['child_order'] = i
+                            else:
+                                old_order = next((s['child_order'] for s in siblings if s['id'] == sid), None)
+                                if old_order != i:
+                                    commands.append({
+                                        "type": "item_update",
+                                        "uuid": str(uuid.uuid4()),
+                                        "args": {"id": sid, "child_order": i}
+                                    })
+                except Exception as e:
+                    pass
+
         # Labels per item
         current_labels = item.get('current_labels')
         label_ids = set(current_labels.split(',')) if current_labels else set()
