@@ -524,6 +524,60 @@ class TestCliCommands:
         assert "moved to the Inbox" in captured.out
 
     @patch('gsd.ApiClient')
+    def test_cmd_label_add_and_rm(self, MockClient, mock_cache):
+        mock_client = MockClient.return_value
+        mock_client.login.return_value = "user-123"
+        mock_client.get_cached_metadata.return_value = {
+            "projects": [],
+            "labels": [{"id": "l-123", "name": "errands"}]
+        }
+        
+        args = Namespace(command="label", label_cmd="add", name="@calls")
+        gsd.cmd_label(args)
+        
+        cmds = mock_client.sync_commands.call_args[0][0]
+        assert len(cmds) == 1
+        assert cmds[0]["type"] == "label_add"
+        assert cmds[0]["args"]["name"] == "calls"
+        
+        args = Namespace(command="label", label_cmd="rm", name="@errands")
+        gsd.cmd_label(args)
+        
+        cmds = mock_client.sync_commands.call_args[0][0]
+        assert len(cmds) == 1
+        assert cmds[0]["type"] == "label_delete"
+        assert cmds[0]["args"]["id"] == "l-123"
+
+    @patch('gsd.ApiClient')
+    def test_cmd_label_mod_order_and_rename(self, MockClient, mock_cache):
+        mock_client = MockClient.return_value
+        mock_client.login.return_value = "user-123"
+        
+        mock_client.get_cached_metadata.return_value = {
+            "projects": [],
+            "labels": [
+                {"id": "l-123", "name": "errands", "item_order": 0},
+                {"id": "l-456", "name": "calls", "item_order": 1},
+                {"id": "l-789", "name": "urgent", "item_order": 2}
+            ]
+        }
+        
+        # Rename 'calls' and move it before 'errands' (which means to the top, index 0)
+        args = Namespace(command="label", label_cmd="mod", name="calls", text=["phonecalls", "before:errands"])
+        gsd.cmd_label(args)
+        
+        cmds = mock_client.sync_commands.call_args[0][0]
+        # 'calls' (l-456) gets item_order 0, 'errands' (l-123) shifts to 1
+        assert len(cmds) == 2
+        
+        l456_update = next(c for c in cmds if c["args"]["id"] == "l-456")
+        assert l456_update["args"]["name"] == "phonecalls"
+        assert l456_update["args"]["item_order"] == 0
+        
+        l123_update = next(c for c in cmds if c["args"]["id"] == "l-123")
+        assert l123_update["args"]["item_order"] == 1
+
+    @patch('gsd.ApiClient')
     def test_cmd_edit(self, MockClient):
         mock_client = MockClient.return_value
         mock_client.login.return_value = "user-123"
