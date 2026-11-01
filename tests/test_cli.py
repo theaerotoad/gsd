@@ -79,6 +79,12 @@ class TestQueryCompiler:
         # The query compiler allows exact matches unless a wildcard (*) is specified
         assert "work" in res["params"]
 
+    def test_compile_context_alias(self):
+        qc = QueryCompiler()
+        res = qc.compile("context:errands")
+        assert "item_labels" in res["sql"]
+        assert "errands" in res["params"]
+
     def test_compile_date_filter(self):
         qc = QueryCompiler()
         res = qc.compile("due:today")

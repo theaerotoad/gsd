@@ -81,7 +81,7 @@ class QueryCompiler:
                 continue
 
             substr = input_str[cursor:]
-            key_match = re.match(r'(?i)^(priority:|project:|label:|section:|due before:|due after:|due on:|due:|date before:|date after:|date:|created before:|created after:|created:|assigned to:|added by:|assigned by:|search:)', substr)
+            key_match = re.match(r'(?i)^(priority:|project:|label:|context:|section:|due before:|due after:|due on:|due:|date before:|date after:|date:|created before:|created after:|created:|assigned to:|added by:|assigned by:|search:)', substr)
             
             if key_match:
                 key = key_match.group(1).lower().replace(':', '').strip()
@@ -256,7 +256,7 @@ class QueryCompiler:
             elif key == 'project':
                 params.append(wild(val))
                 return "i.project_id IN (SELECT id FROM projects WHERE name LIKE ? AND is_deleted=0)"
-            elif key == 'label':
+            elif key in ['label', 'context']:
                 params.append(wild(val))
                 return "i.id IN (SELECT item_id FROM item_labels il JOIN labels l ON il.label_id = l.id WHERE l.name LIKE ? AND l.is_deleted=0)"
             elif key == 'section':

@@ -939,8 +939,8 @@ def main():
     proj_mod.add_argument("name", help="Target project name")
     proj_mod.add_argument("text", nargs=argparse.REMAINDER, help="Modifications (e.g. 'NewName parent:#Work top')")
 
-    # The 'label' command
-    label_parser = subparsers.add_parser("label", help="Manage labels")
+    # The 'label' command (with 'context' alias)
+    label_parser = subparsers.add_parser("label", aliases=["context"], help="Manage labels (contexts)")
     label_subparsers = label_parser.add_subparsers(dest="label_cmd", required=True)
     
     label_ls = label_subparsers.add_parser("ls", help="List all labels")
@@ -973,7 +973,7 @@ def main():
         cmd_edit(args)
     elif args.command == "proj":
         cmd_proj(args)
-    elif args.command == "label":
+    elif args.command in ["label", "context"]:
         cmd_label(args)
 
 if __name__ == "__main__":
