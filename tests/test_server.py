@@ -169,6 +169,55 @@ def test_sync_item_delete(client):
     assert len(data2['deletes']) == 1
     assert data2['deletes'][0]['id'] == item_id
 
+def test_sync_project_delete_cascades_to_inbox(client):
+    user_res = client.post('/api/login', json={'username': 'delete_tester'})
+    user_id = user_res.get_json()['user_id']
+    
+    proj_id = str(uuid.uuid4())
+    sub_proj_id = str(uuid.uuid4())
+    item_id = str(uuid.uuid4())
+    
+    # Setup: 1 Project, 1 Sub-Project, 1 Item in the Project
+    client.post('/api/sync', json={
+        'user_id': user_id,
+        'sync_token': 0,
+        'commands': [
+            {'uuid': str(uuid.uuid4()), 'type': 'project_add', 'args': {'id': proj_id, 'name': 'Root'}},
+            {'uuid': str(uuid.uuid4()), 'type': 'project_add', 'args': {'id': sub_proj_id, 'name': 'Sub', 'parent_id': proj_id}},
+            {'uuid': str(uuid.uuid4()), 'type': 'item_add', 'args': {'id': item_id, 'content': 'Orphaned Task', 'project_id': proj_id}}
+        ]
+    })
+    
+    # Delete the root project
+    client.post('/api/sync', json={
+        'user_id': user_id,
+        'sync_token': 0, # Force full fetch next
+        'commands': [
+            {'uuid': str(uuid.uuid4()), 'type': 'project_delete', 'args': {'id': proj_id}}
+        ]
+    })
+    
+    # Fetch fresh state
+    res = client.post('/api/sync', json={'user_id': user_id, 'sync_token': 0, 'commands': []})
+    updates = res.get_json()['updates']
+    
+    # Assertions
+    inbox_id = '00000000-0000-0000-0000-000000000000'
+    
+    # 1. Project should be gone
+    assert len([u for u in updates if u.get('id') == proj_id]) == 0
+    
+    # 2. Sub-project should now be at the root (parent_id is None/null)
+    sub_proj = next((u for u in updates if u.get('id') == sub_proj_id), None)
+    assert sub_proj is not None
+    assert sub_proj.get('parent_id') is None
+    
+    # 3. Item should be moved to Inbox
+    item = next((u for u in updates if u.get('id') == item_id), None)
+    assert item is not None
+    assert item.get('project_id') == inbox_id
+
+
 def test_sync_project_share(client):
     # Setup users
     user_res = client.post('/api/login', json={'username': 'frank'})
