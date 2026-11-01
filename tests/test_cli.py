@@ -263,6 +263,43 @@ class TestCliCommands:
         assert cmds[0]["args"]["child_order"] == 6  # 5 + 1
 
     @patch('gsd.ApiClient')
+    def test_cmd_add_with_relative_ordering(self, MockClient, mock_cache):
+        mock_client = MockClient.return_value
+        mock_client.login.return_value = "user-123"
+        mock_client.get_cached_metadata.return_value = {"projects": [], "labels": []}
+        
+        def mock_query(sql):
+            if "LIKE 'abc1%'" in sql:
+                # Target item resolve
+                return [{"id": "abc1-full", "project_id": "proj-1", "parent_id": None, "current_labels": ""}]
+            if "ORDER BY child_order ASC" in sql:
+                # Siblings fetch
+                return [
+                    {"id": "other1", "child_order": 0},
+                    {"id": "abc1-full", "child_order": 1},
+                    {"id": "other2", "child_order": 2}
+                ]
+            return []
+            
+        mock_client.query.side_effect = mock_query
+        
+        args = Namespace(text="New task before:abc1", command="add")
+        gsd.cmd_add(args)
+        
+        cmds = mock_client.sync_commands.call_args[0][0]
+        # We expect 1 item_add, and 2 item_updates (abc1 and other2 get shifted down)
+        assert len(cmds) == 3
+        
+        item_add = next(c for c in cmds if c["type"] == "item_add")
+        assert item_add["args"]["project_id"] == "proj-1"
+        assert item_add["args"]["child_order"] == 1
+        
+        updates = [c for c in cmds if c["type"] == "item_update"]
+        assert len(updates) == 2
+        assert any(u["args"]["id"] == "abc1-full" and u["args"]["child_order"] == 2 for u in updates)
+        assert any(u["args"]["id"] == "other2" and u["args"]["child_order"] == 3 for u in updates)
+
+    @patch('gsd.ApiClient')
     def test_cmd_mod_parent_and_order(self, MockClient, mock_cache):
         mock_client = MockClient.return_value
         mock_client.login.return_value = "user-123"

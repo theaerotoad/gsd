@@ -237,8 +237,20 @@ def parse(text, ref_date=None, **kwargs):
         text = text[:order_match.start()] + ' ' + text[order_match.end():]
         text = text.strip()
 
+    order_before = None
+    order_after = None
+    order_rel_match = re.search(r'(?:^|\s)(before|after):([a-zA-Z0-9\-]+)(?:\s|$)', text, re.IGNORECASE)
+    if order_rel_match:
+        dir_ = order_rel_match.group(1).lower()
+        if dir_ == 'before':
+            order_before = order_rel_match.group(2)
+        else:
+            order_after = order_rel_match.group(2)
+        text = text[:order_rel_match.start()] + ' ' + text[order_rel_match.end():]
+        text = text.strip()
+
     trigger_match = re.search(r'\b(on|due|every|today|tomorrow|next|starting|starts|this|last)\b', text, re.IGNORECASE)
-    if not trigger_match and not clear_due_date and not parent_match and not order_match:
+    if not trigger_match and not clear_due_date and not parent_match and not order_match and not order_rel_match:
         return {
             'title': text,
             'due_date': None,
@@ -250,6 +262,8 @@ def parse(text, ref_date=None, **kwargs):
             'parent_id': parent_id,
             'clear_parent': clear_parent,
             'order_pos': order_pos,
+            'order_before': order_before,
+            'order_after': order_after,
             'clear_due_date': clear_due_date,
             'meta': {'original': original_text, 'date_text_matches': []}
         }
@@ -352,6 +366,8 @@ def parse(text, ref_date=None, **kwargs):
         'parent_id': parent_id,
         'clear_parent': clear_parent,
         'order_pos': order_pos,
+        'order_before': order_before,
+        'order_after': order_after,
         'clear_due_date': clear_due_date,
         'meta': {
             'original': original_text,

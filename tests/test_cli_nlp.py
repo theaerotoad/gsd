@@ -88,6 +88,18 @@ class TestTokenizerDateAndRecurrence:
         assert res2["order_pos"] == "bottom"
         assert res2["title"] == "do laundry"
 
+    def test_parse_relative_ordering(self):
+        res1 = parse("do laundry before:abc1234 p2")
+        assert res1["order_before"] == "abc1234"
+        assert res1["order_after"] is None
+        assert res1["title"] == "do laundry"
+        assert res1["priority"] == 2
+        
+        res2 = parse("wash dishes after:xyz789")
+        assert res2["order_after"] == "xyz789"
+        assert res2["order_before"] is None
+        assert res2["title"] == "wash dishes"
+
 
 class TestParserTriggerRules:
     """Equivalent to parser.test.ts - Parser Trigger Rules & Complex Title Preservation"""
