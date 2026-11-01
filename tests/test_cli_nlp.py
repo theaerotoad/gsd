@@ -71,6 +71,12 @@ class TestTokenizerDateAndRecurrence:
         assert result["clear_due_date"] is True
         assert result["title"] == "update title"
 
+    def test_parse_hierarchical_project(self):
+        result = parse("buy milk #Groceries/Dairy p1")
+        assert result["project_name"] == "Groceries/Dairy"
+        assert result["title"] == "buy milk"
+        assert result["priority"] == 1
+
 
 class TestParserTriggerRules:
     """Equivalent to parser.test.ts - Parser Trigger Rules & Complex Title Preservation"""

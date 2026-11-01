@@ -191,6 +191,77 @@ class TestCliCommands:
         assert "item_add" in types
 
     @patch('gsd.ApiClient')
+    def test_cmd_add_auto_refresh_on_cache_miss(self, MockClient, mock_cache):
+        mock_client = MockClient.return_value
+        mock_client.login.return_value = "user-123"
+        
+        # Simulating a stale cache that doesn't have the project
+        mock_client.get_cached_metadata.return_value = {"projects": [], "labels": []}
+        
+        # Simulating fresh server data that DOES have the project
+        mock_client.fetch_metadata.return_value = {
+            "projects": [{"id": "remote-proj-123", "name": "work"}],
+            "labels": []
+        }
+        
+        args = Namespace(text="Task for work #work", command="add")
+        gsd.cmd_add(args)
+        
+        mock_client.fetch_metadata.assert_called_once()
+        cmds = mock_client.sync_commands.call_args[0][0]
+        
+        # Since it was found on the server, it shouldn't issue a project_add
+        assert len(cmds) == 1
+        assert cmds[0]["type"] == "item_add"
+        assert cmds[0]["args"]["project_id"] == "remote-proj-123"
+
+    @patch('gsd.ApiClient')
+    def test_cmd_add_hierarchical_resolution(self, MockClient, mock_cache):
+        mock_client = MockClient.return_value
+        mock_client.login.return_value = "user-123"
+        mock_client.get_cached_metadata.return_value = {
+            "projects": [
+                {"id": "p-work", "name": "work", "parent_id": None},
+                {"id": "c-subwork-1", "name": "subwork", "parent_id": "p-work"},
+                {"id": "p-personal", "name": "personal", "parent_id": None},
+                {"id": "c-subwork-2", "name": "subwork", "parent_id": "p-personal"}
+            ],
+            "labels": []
+        }
+        
+        # User disambiguates via path
+        args = Namespace(text="Do thing #work/subwork", command="add")
+        gsd.cmd_add(args)
+        
+        cmds = mock_client.sync_commands.call_args[0][0]
+        assert len(cmds) == 1
+        assert cmds[0]["args"]["project_id"] == "c-subwork-1"
+
+    @patch('gsd.ApiClient')
+    def test_cmd_add_ambiguous_project_aborts(self, MockClient, mock_cache, capsys):
+        mock_client = MockClient.return_value
+        mock_client.login.return_value = "user-123"
+        mock_client.get_cached_metadata.return_value = {
+            "projects": [
+                {"id": "p-work", "name": "work", "parent_id": None},
+                {"id": "c-subwork-1", "name": "subwork", "parent_id": "p-work"},
+                {"id": "p-personal", "name": "personal", "parent_id": None},
+                {"id": "c-subwork-2", "name": "subwork", "parent_id": "p-personal"}
+            ],
+            "labels": []
+        }
+        
+        # Ambiguous flat name
+        args = Namespace(text="Do thing #subwork", command="add")
+        gsd.cmd_add(args)
+        
+        # Verify it safely aborted without making sync changes
+        mock_client.sync_commands.assert_not_called()
+        captured = capsys.readouterr()
+        assert "ambiguous" in captured.out
+        assert "parent path" in captured.out
+
+    @patch('gsd.ApiClient')
     def test_cmd_do(self, MockClient):
         mock_client = MockClient.return_value
         mock_client.login.return_value = "user-123"
