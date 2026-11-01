@@ -121,34 +121,107 @@ def generate_rrule(intent, start_date):
     
     rr = rrule(freq, **kw)
     r_str = str(rr)
+    if "INTERVAL=1" not in r_str and kw.get('interval', 1) == 1:
+        r_str += ";INTERVAL=1"
     if "RRULE:" in r_str:
         return r_str.split("RRULE:")[1]
     return r_str
 
 
+def simple_search_dates(text, ref_date):
+    matches = []
+    # 1. Standalone
+    m = re.search(r'\b(today|tomorrow|yesterday|tonight)\b', text, re.IGNORECASE)
+    if m:
+        from datetime import timedelta
+        d = ref_date
+        word = m.group(1).lower()
+        if word == 'tomorrow': d += timedelta(days=1)
+        elif word == 'yesterday': d -= timedelta(days=1)
+        matches.append((m.group(0), d))
+        
+    # 2. Next/This/Last Day
+    days = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']
+    m = re.search(r'\b(next|this|last)\s+(' + '|'.join(days) + r')\b', text, re.IGNORECASE)
+    if m:
+        from datetime import timedelta
+        dir_word = m.group(1).lower()
+        day_word = m.group(2).lower()
+        target_weekday = days.index(day_word)
+        current_weekday = ref_date.weekday()
+        days_ahead = target_weekday - current_weekday
+        if days_ahead <= 0:
+            days_ahead += 7
+        d = ref_date + timedelta(days=days_ahead)
+        if dir_word == 'last':
+            d -= timedelta(days=7)
+        matches.append((m.group(0), d))
+        
+    # 3. Month Day
+    months = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec']
+    m = re.search(r'\b(' + '|'.join(months) + r')[a-z]*\s+(\d{1,2})(st|nd|rd|th)?\b', text, re.IGNORECASE)
+    if m:
+        month_idx = months.index(m.group(1).lower()) + 1
+        day = int(m.group(2))
+        try:
+            d = ref_date.replace(month=month_idx, day=day)
+            if d < ref_date:
+                d = d.replace(year=d.year + 1)
+            matches.append((m.group(0), d))
+        except ValueError:
+            pass # Invalid date like Feb 30
+            
+    # 4. Bare Day (e.g. "Friday")
+    m = re.search(r'\b(' + '|'.join(days) + r')\b', text, re.IGNORECASE)
+    if m and not any(m.group(0).lower() in x[0].lower() for x in matches):
+        from datetime import timedelta
+        day_word = m.group(1).lower()
+        target_weekday = days.index(day_word)
+        current_weekday = ref_date.weekday()
+        days_ahead = target_weekday - current_weekday
+        if days_ahead <= 0:
+            days_ahead += 7
+        d = ref_date + timedelta(days=days_ahead)
+        matches.append((m.group(0), d))
+
+    return matches
+
 def parse(text, ref_date=None, **kwargs):
     if ref_date is None:
         ref_date = datetime.now()
         
+    # Strictly require a trigger word to parse dates, mimicking Web UI behavior
+    trigger_match = re.search(r'\b(on|due|every|today|tomorrow|next|starting|starts|this|last)\b', text, re.IGNORECASE)
+    if not trigger_match:
+        return {
+            'title': text,
+            'due_date': None,
+            'recurrence': None,
+            'meta': {'original': text, 'date_text_matches': []}
+        }
+
     recurrence = extract_recurrence_intent(text)
     text_to_parse_for_date = text
     
     if recurrence:
         text_to_parse_for_date = text[:recurrence['start']] + text[recurrence['end']:]
         
-    settings = {'RELATIVE_BASE': ref_date, 'PREFER_DATES_FROM': 'future'}
-    dates_found = search_dates(text_to_parse_for_date, settings=settings) or []
+    dates_found = simple_search_dates(text_to_parse_for_date, ref_date)
+    if not dates_found:
+        settings = {'RELATIVE_BASE': ref_date, 'PREFER_DATES_FROM': 'future'}
+        dates_found = search_dates(text_to_parse_for_date, settings=settings, languages=['en']) or []
     
     valid_matches = []
     # 'at' is deliberately omitted to prevent standalone time extraction (e.g. "Meeting at 2:15pm")
     prepositions = ['on', 'due', 'by', 'starting', 'starts', 'from', 'in', 'until', 'till']
     standalone = ['today', 'tomorrow', 'tonight', 'yesterday', 'next', 'last', 'this']
+    triggers = prepositions + standalone
     
     for match_text, parsed_date in dates_found:
         first_word = match_text.lower().split()[0]
         
         # 1. Match if it starts with an explicit trigger word
-        if first_word in prepositions or first_word in standalone:
+        if first_word in triggers:
             valid_matches.append({'text': match_text, 'date': parsed_date})
             continue
             
@@ -158,7 +231,7 @@ def parse(text, ref_date=None, **kwargs):
             prefix_text = text_to_parse_for_date[:idx].strip()
             if prefix_text:
                 prev_word = prefix_text.split()[-1].lower()
-                if prev_word in prepositions:
+                if prev_word in triggers:
                     start_idx = text_to_parse_for_date.find(prev_word, max(0, idx - len(prev_word) - 5))
                     full_match = text_to_parse_for_date[start_idx : idx + len(match_text)]
                     valid_matches.append({'text': full_match, 'date': parsed_date})
