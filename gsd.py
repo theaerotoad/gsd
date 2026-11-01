@@ -38,20 +38,26 @@ def cmd_add(args):
     commands = []
     
     # Resolve Project
-    proj_id = None
+    SYSTEM_INBOX_ID = '00000000-0000-0000-0000-000000000000'
+    proj_id = SYSTEM_INBOX_ID
+    
     if parsed.get('project_name'):
         proj_name_lower = parsed['project_name'].lower()
-        for p in metadata.get('projects', []):
-            if p.get('name', '').lower() == proj_name_lower:
-                proj_id = p.get('id')
-                break
-        if not proj_id:
-            proj_id = str(uuid.uuid4())
-            commands.append({
-                "type": "project_add",
-                "uuid": str(uuid.uuid4()),
-                "args": {"id": proj_id, "name": parsed['project_name']}
-            })
+        if proj_name_lower == 'inbox':
+            proj_id = SYSTEM_INBOX_ID
+        else:
+            proj_id = None
+            for p in metadata.get('projects', []):
+                if p.get('name', '').lower() == proj_name_lower:
+                    proj_id = p.get('id')
+                    break
+            if not proj_id:
+                proj_id = str(uuid.uuid4())
+                commands.append({
+                    "type": "project_add",
+                    "uuid": str(uuid.uuid4()),
+                    "args": {"id": proj_id, "name": parsed['project_name']}
+                })
     
     # Resolve Labels
     label_ids = []
@@ -139,6 +145,52 @@ def cmd_rm(args):
         "args": {"id": full_id}
     }])
     print(f"Task deleted: {args.id}")
+
+def cmd_mv(args):
+    client = ApiClient()
+    try:
+        user_id = client.login()
+    except Exception as e:
+        print(f"Error authenticating: {e}")
+        return
+        
+    full_id = resolve_short_id(client, args.id, user_id)
+    if not full_id: return
+    
+    SYSTEM_INBOX_ID = '00000000-0000-0000-0000-000000000000'
+    proj_id = SYSTEM_INBOX_ID
+    commands = []
+    
+    target = args.project.replace('#', '').strip()
+    
+    if target.lower() not in ['inbox', 'none', 'clear', '']:
+        metadata = client.get_cached_metadata()
+        proj_id = None
+        for p in metadata.get('projects', []):
+            if p.get('name', '').lower() == target.lower():
+                proj_id = p.get('id')
+                break
+        if not proj_id:
+            proj_id = str(uuid.uuid4())
+            commands.append({
+                "type": "project_add",
+                "uuid": str(uuid.uuid4()),
+                "args": {"id": proj_id, "name": target}
+            })
+    
+    commands.append({
+        "type": "item_update",
+        "uuid": str(uuid.uuid4()),
+        "args": {"id": full_id, "project_id": proj_id}
+    })
+    
+    try:
+        client.sync_commands(commands)
+        if len(commands) > 1 and os.path.exists(Config.CACHE_FILE):
+            os.remove(Config.CACHE_FILE)
+        print(f"Task {args.id} moved to project '{target or 'Inbox'}'")
+    except Exception as e:
+        print(f"Error moving task: {e}")
 
 
 def cmd_ls(args):
@@ -230,6 +282,11 @@ def main():
     # The 'rm' command
     rm_parser = subparsers.add_parser("rm", help="Delete a task")
     rm_parser.add_argument("id", help="Task ID (short UUID)")
+    
+    # The 'mv' command
+    mv_parser = subparsers.add_parser("mv", help="Move a task to a different project (or Inbox)")
+    mv_parser.add_argument("id", help="Task ID (short UUID)")
+    mv_parser.add_argument("project", help="Project name (e.g. '#work' or 'inbox')")
 
     args = parser.parse_args()
     
@@ -243,6 +300,8 @@ def main():
         cmd_undo(args)
     elif args.command == "rm":
         cmd_rm(args)
+    elif args.command == "mv":
+        cmd_mv(args)
 
 if __name__ == "__main__":
     main()
