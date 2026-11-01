@@ -74,7 +74,8 @@ class TestQueryCompiler:
         assert "priority = ?" in sql
         # p1 compiles to priority 4 in DB lookup logic
         assert 4 in res["params"]
-        assert "%work%" in res["params"]
+        # The query compiler allows exact matches unless a wildcard (*) is specified
+        assert "work" in res["params"]
 
     def test_compile_date_filter(self):
         qc = QueryCompiler()
