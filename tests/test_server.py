@@ -401,7 +401,18 @@ def test_sync_delta_skips_seeds(client):
     """
     user_res = client.post('/api/login', json={'username': 'delta_tester'})
     user_id = user_res.get_json()['user_id']
-    
+
+    # Trigger an initial mutation so the sync_token advances > 0
+    client.post('/api/sync', json={
+        'user_id': user_id,
+        'sync_token': 0,
+        'commands': [{
+            'uuid': 'init-cmd-123',
+            'type': 'item_add',
+            'args': {'id': 'init-item-123', 'content': 'Init'}
+        }]
+    })
+
     # 1. Get initial token
     res1 = client.post('/api/sync', json={
         'user_id': user_id,
