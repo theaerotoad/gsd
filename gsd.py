@@ -1,7 +1,145 @@
 #!/usr/bin/env python3
 import argparse
+import uuid
+import os
 from cli.api_client import ApiClient
 from cli.query_compiler import QueryCompiler
+from cli.nlp_processor import parse
+from cli.config import Config
+
+def resolve_short_id(client, short_id, user_id):
+    # Prevent SQL injection via short_id
+    safe_short = short_id.replace("'", "").replace("%", "")
+    
+    sql = f"SELECT id FROM items WHERE id LIKE '{safe_short}%' AND (added_by_uid = '{user_id}' OR project_id IN (SELECT project_id FROM collaborators WHERE user_id = '{user_id}')) LIMIT 2"
+    res = client.query(sql)
+    
+    if isinstance(res, dict) and "error" in res:
+        print(f"API Error: {res['error']}")
+        return None
+    if not res:
+        print(f"Error: No task found matching ID {short_id}")
+        return None
+    if len(res) > 1:
+        print(f"Error: Multiple tasks match ID prefix {short_id}. Please provide more characters.")
+        return None
+    return res[0]['id']
+
+def cmd_add(args):
+    client = ApiClient()
+    try:
+        user_id = client.login()
+    except Exception as e:
+        print(f"Error authenticating: {e}")
+        return
+
+    parsed = parse(args.text)
+    metadata = client.get_cached_metadata()
+    commands = []
+    
+    # Resolve Project
+    proj_id = None
+    if parsed.get('project_name'):
+        proj_name_lower = parsed['project_name'].lower()
+        for p in metadata.get('projects', []):
+            if p.get('name', '').lower() == proj_name_lower:
+                proj_id = p.get('id')
+                break
+        if not proj_id:
+            proj_id = str(uuid.uuid4())
+            commands.append({
+                "type": "project_add",
+                "uuid": str(uuid.uuid4()),
+                "args": {"id": proj_id, "name": parsed['project_name']}
+            })
+    
+    # Resolve Labels
+    label_ids = []
+    for lname in parsed.get('label_names', []):
+        lname_lower = lname.lower()
+        l_id = None
+        for l in metadata.get('labels', []):
+            if l.get('name', '').lower() == lname_lower:
+                l_id = l.get('id')
+                break
+        if not l_id:
+            l_id = str(uuid.uuid4())
+            commands.append({
+                "type": "label_add",
+                "uuid": str(uuid.uuid4()),
+                "args": {"id": l_id, "name": lname}
+            })
+        label_ids.append(l_id)
+        
+    # Build Item Add
+    item_id = str(uuid.uuid4())
+    cmd = {
+        "type": "item_add",
+        "uuid": str(uuid.uuid4()),
+        "args": {
+            "id": item_id,
+            "content": parsed['title'],
+            "priority": parsed.get('priority', 4),
+            "project_id": proj_id,
+            "label_ids": label_ids
+        }
+    }
+    if parsed.get('due_date'):
+        cmd['args']['due_date'] = parsed['due_date'].isoformat()
+    if parsed.get('recurrence'):
+        cmd['args']['due_string'] = parsed['recurrence'].get('text')
+        cmd['args']['rrule'] = parsed['recurrence'].get('rrule_string')
+
+    commands.append(cmd)
+
+    try:
+        client.sync_commands(commands)
+        # Invalidate cache if we added projects/labels so the next run pulls the new ones
+        if len(commands) > 1 and os.path.exists(Config.CACHE_FILE):
+            os.remove(Config.CACHE_FILE)
+        print(f"Added task: {parsed['title']} (ID: {item_id[:8]})")
+    except Exception as e:
+        print(f"Error adding task: {e}")
+
+def cmd_do(args):
+    client = ApiClient()
+    user_id = client.login()
+    full_id = resolve_short_id(client, args.id, user_id)
+    if not full_id: return
+    
+    client.sync_commands([{
+        "type": "item_complete",
+        "uuid": str(uuid.uuid4()),
+        "args": {"id": full_id}
+    }])
+    print(f"Task completed: {args.id}")
+
+def cmd_undo(args):
+    client = ApiClient()
+    user_id = client.login()
+    full_id = resolve_short_id(client, args.id, user_id)
+    if not full_id: return
+    
+    client.sync_commands([{
+        "type": "item_uncomplete",
+        "uuid": str(uuid.uuid4()),
+        "args": {"id": full_id}
+    }])
+    print(f"Task uncompleted: {args.id}")
+
+def cmd_rm(args):
+    client = ApiClient()
+    user_id = client.login()
+    full_id = resolve_short_id(client, args.id, user_id)
+    if not full_id: return
+    
+    client.sync_commands([{
+        "type": "item_delete",
+        "uuid": str(uuid.uuid4()),
+        "args": {"id": full_id}
+    }])
+    print(f"Task deleted: {args.id}")
+
 
 def cmd_ls(args):
     """
@@ -77,10 +215,34 @@ def main():
     ls_parser = subparsers.add_parser("ls", help="List tasks matching a filter")
     ls_parser.add_argument("filter", nargs="?", default="active", help="Natural language query filter (e.g. '#work & due:today')")
     
+    # The 'add' command
+    add_parser = subparsers.add_parser("add", help="Add a new task using natural language")
+    add_parser.add_argument("text", help="Task description (e.g. 'Buy milk #groceries p2 due tomorrow')")
+    
+    # The 'do' command
+    do_parser = subparsers.add_parser("do", help="Mark a task as complete")
+    do_parser.add_argument("id", help="Task ID (short UUID)")
+    
+    # The 'undo' command
+    undo_parser = subparsers.add_parser("undo", help="Mark a task as uncompleted")
+    undo_parser.add_argument("id", help="Task ID (short UUID)")
+    
+    # The 'rm' command
+    rm_parser = subparsers.add_parser("rm", help="Delete a task")
+    rm_parser.add_argument("id", help="Task ID (short UUID)")
+
     args = parser.parse_args()
     
     if args.command == "ls":
         cmd_ls(args)
+    elif args.command == "add":
+        cmd_add(args)
+    elif args.command == "do":
+        cmd_do(args)
+    elif args.command == "undo":
+        cmd_undo(args)
+    elif args.command == "rm":
+        cmd_rm(args)
 
 if __name__ == "__main__":
     main()

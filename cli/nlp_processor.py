@@ -190,6 +190,32 @@ def parse(text, ref_date=None, **kwargs):
     if ref_date is None:
         ref_date = datetime.now()
         
+    original_text = text
+
+    # Extract Priority
+    priority = 4
+    p_match = re.search(r'(?:^|\s)p([1-4])(?:\s|$)', text, re.IGNORECASE)
+    if p_match:
+        priority = int(p_match.group(1))
+        text = text[:p_match.start()] + ' ' + text[p_match.end():]
+        text = text.strip()
+
+    # Extract Projects
+    project_name = None
+    proj_match = re.search(r'(?:^|\s)#(\w[\w-]*)', text)
+    if proj_match:
+        project_name = proj_match.group(1)
+        text = text[:proj_match.start()] + ' ' + text[proj_match.end():]
+        text = text.strip()
+
+    # Extract Labels
+    label_names = []
+    for l_match in re.finditer(r'(?:^|\s)@(\w[\w-]*)', text):
+        if l_match.group(1) not in label_names:
+            label_names.append(l_match.group(1))
+    text = re.sub(r'(?:^|\s)@(\w[\w-]*)', ' ', text)
+    text = re.sub(r'\s+', ' ', text).strip()
+
     # Strictly require a trigger word to parse dates, mimicking Web UI behavior
     trigger_match = re.search(r'\b(on|due|every|today|tomorrow|next|starting|starts|this|last)\b', text, re.IGNORECASE)
     if not trigger_match:
@@ -197,7 +223,10 @@ def parse(text, ref_date=None, **kwargs):
             'title': text,
             'due_date': None,
             'recurrence': None,
-            'meta': {'original': text, 'date_text_matches': []}
+            'priority': priority,
+            'project_name': project_name,
+            'label_names': label_names,
+            'meta': {'original': original_text, 'date_text_matches': []}
         }
 
     recurrence = extract_recurrence_intent(text)
@@ -295,8 +324,11 @@ def parse(text, ref_date=None, **kwargs):
         'title': clean_title,
         'due_date': due_date,
         'recurrence': rec_obj,
+        'priority': priority,
+        'project_name': project_name,
+        'label_names': label_names,
         'meta': {
-            'original': text,
+            'original': original_text,
             'date_text_matches': [m[2] for m in matches_to_remove]
         }
     }
