@@ -1,6 +1,8 @@
 import os
 import json
 import requests
+import uuid
+from datetime import datetime, timezone
 from cli.config import Config
 
 class ApiClient:
@@ -72,6 +74,12 @@ class ApiClient:
         if not self.user_id:
             self.login()
             
+        for cmd in commands:
+            if 'uuid' not in cmd:
+                cmd['uuid'] = str(uuid.uuid4())
+            if 'created_at' not in cmd:
+                cmd['created_at'] = datetime.now(timezone.utc).isoformat()
+                
         payload = {
             "user_id": self.user_id,
             "sync_token": 0,  

@@ -11,7 +11,7 @@ def resolve_short_id(client, short_id, user_id):
     # Prevent SQL injection via short_id
     safe_short = short_id.replace("'", "").replace("%", "")
     
-    sql = f"SELECT id FROM items WHERE id LIKE '{safe_short}%' AND (added_by_uid = '{user_id}' OR project_id IN (SELECT project_id FROM collaborators WHERE user_id = '{user_id}')) LIMIT 2"
+    sql = f"SELECT id FROM items WHERE id LIKE '{safe_short}%' AND IFNULL(is_deleted, 0) = 0 AND (added_by_uid = '{user_id}' OR project_id IN (SELECT project_id FROM collaborators WHERE user_id = '{user_id}')) LIMIT 2"
     res = client.query(sql)
     
     if isinstance(res, dict) and "error" in res:
@@ -220,8 +220,8 @@ def cmd_ls(args):
     """
     
     where_clause = compiled['sql']
-    # Enforce strict multi-user privacy isolation
-    where_clause = f"({where_clause}) AND (i.added_by_uid = '{user_id}' OR i.project_id IN (SELECT project_id FROM collaborators WHERE user_id = '{user_id}'))"
+    # Enforce strict multi-user privacy isolation and hide deleted/archived items
+    where_clause = f"({where_clause}) AND IFNULL(i.is_deleted, 0) = 0 AND IFNULL(i.is_archived, 0) = 0 AND (i.added_by_uid = '{user_id}' OR i.project_id IN (SELECT project_id FROM collaborators WHERE user_id = '{user_id}'))"
     
     final_sql = f"{base_sql} WHERE {where_clause}"
     

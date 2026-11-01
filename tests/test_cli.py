@@ -59,8 +59,10 @@ class TestApiClient:
         client.sync_commands(cmds)
         
         payload = mock_post.call_args[1]["json"]
-        assert payload["commands"] == cmds
         assert payload["user_id"] == "test-uuid-123"
+        assert len(payload["commands"]) == 1
+        assert "created_at" in payload["commands"][0]
+        assert "uuid" in payload["commands"][0]
 
 
 class TestQueryCompiler:
@@ -111,6 +113,12 @@ class TestCliCommands:
         
         args = Namespace(filter="active", command="ls")
         gsd.cmd_ls(args)
+        
+        # Verify the correct SQL was sent
+        mock_client.query.assert_called_once()
+        sql = mock_client.query.call_args[0][0]
+        assert "is_deleted" in sql
+        assert "is_archived" in sql
         
         captured = capsys.readouterr()
         # Verify 8-char truncation
