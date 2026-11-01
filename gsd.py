@@ -39,6 +39,86 @@ def resolve_short_id(client, short_id, user_id):
     item = resolve_item(client, short_id, user_id)
     return item['id'] if item else None
 
+def get_project_id(client, proj_name, commands=None):
+    if not proj_name: return None
+    SYSTEM_INBOX_ID = '00000000-0000-0000-0000-000000000000'
+    proj_name_lower = proj_name.lower()
+    if proj_name_lower in ['inbox', 'none', 'clear']:
+        return SYSTEM_INBOX_ID
+
+    def _find(name, projects):
+        parts = name.split('/')
+        if len(parts) == 1:
+            matches = [p for p in projects if p.get('name', '').lower() == name]
+            if len(matches) == 1:
+                return matches[0].get('id')
+            elif len(matches) > 1:
+                raise ValueError(f"Project name '{name}' is ambiguous. Please specify the parent path (e.g. parent/{name}).")
+
+        parent_id = None
+        for i, part in enumerate(parts):
+            matches = []
+            for p in projects:
+                p_parent = p.get('parent_id')
+                if not p_parent: p_parent = None
+                if p.get('name', '').lower() == part and p_parent == parent_id:
+                    matches.append(p)
+            
+            if not matches: return None
+            parent_id = matches[0].get('id')
+            if i == len(parts) - 1: return parent_id
+        return None
+
+    metadata = client.get_cached_metadata()
+    try:
+        proj_id = _find(proj_name_lower, metadata.get('projects', []))
+    except ValueError as e:
+        print(f"Error: {e}")
+        return False
+        
+    if not proj_id:
+        metadata = client.fetch_metadata()
+        try:
+            proj_id = _find(proj_name_lower, metadata.get('projects', []))
+        except ValueError as e:
+            print(f"Error: {e}")
+            return False
+            
+    if not proj_id and commands is not None:
+        proj_id = str(uuid.uuid4())
+        base_name = proj_name.split('/')[-1]
+        commands.append({
+            "type": "project_add",
+            "uuid": str(uuid.uuid4()),
+            "args": {"id": proj_id, "name": base_name}
+        })
+    return proj_id
+
+def get_label_id(client, label_name, commands=None):
+    if not label_name: return None
+    lname_lower = label_name.lower()
+    
+    def _find(name, labels):
+        for l in labels:
+            if l.get('name', '').lower() == name: return l.get('id')
+        return None
+
+    metadata = client.get_cached_metadata()
+    l_id = _find(lname_lower, metadata.get('labels', []))
+    
+    if not l_id:
+        metadata = client.fetch_metadata()
+        l_id = _find(lname_lower, metadata.get('labels', []))
+        
+    if not l_id and commands is not None:
+        l_id = str(uuid.uuid4())
+        commands.append({
+            "type": "label_add",
+            "uuid": str(uuid.uuid4()),
+            "args": {"id": l_id, "name": label_name}
+        })
+    return l_id
+
 def cmd_add(args):
     client = ApiClient()
     try:
@@ -53,48 +133,23 @@ def cmd_add(args):
         return
 
     parsed = parse(text)
-    metadata = client.get_cached_metadata()
     commands = []
     
     # Resolve Project
     SYSTEM_INBOX_ID = '00000000-0000-0000-0000-000000000000'
     proj_id = SYSTEM_INBOX_ID
-    
     if parsed.get('project_name'):
-        proj_name_lower = parsed['project_name'].lower()
-        if proj_name_lower == 'inbox':
-            proj_id = SYSTEM_INBOX_ID
-        else:
-            proj_id = None
-            for p in metadata.get('projects', []):
-                if p.get('name', '').lower() == proj_name_lower:
-                    proj_id = p.get('id')
-                    break
-            if not proj_id:
-                proj_id = str(uuid.uuid4())
-                commands.append({
-                    "type": "project_add",
-                    "uuid": str(uuid.uuid4()),
-                    "args": {"id": proj_id, "name": parsed['project_name']}
-                })
+        resolved_proj = get_project_id(client, parsed['project_name'], commands)
+        if resolved_proj is False:
+            return
+        if resolved_proj:
+            proj_id = resolved_proj
     
     # Resolve Labels
     label_ids = []
     for lname in parsed.get('label_add', []):
-        lname_lower = lname.lower()
-        l_id = None
-        for l in metadata.get('labels', []):
-            if l.get('name', '').lower() == lname_lower:
-                l_id = l.get('id')
-                break
-        if not l_id:
-            l_id = str(uuid.uuid4())
-            commands.append({
-                "type": "label_add",
-                "uuid": str(uuid.uuid4()),
-                "args": {"id": l_id, "name": lname}
-            })
-        label_ids.append(l_id)
+        l_id = get_label_id(client, lname, commands)
+        if l_id: label_ids.append(l_id)
         
     # Build Item Add
     item_id = str(uuid.uuid4())
@@ -186,7 +241,6 @@ def cmd_mod(args):
         items.append(item)
     
     parsed = parse(mod_text)
-    metadata = client.get_cached_metadata()
     commands = []
     
     # Pre-compute shared attributes (Project, Due Date, Priority)
@@ -198,24 +252,11 @@ def cmd_mod(args):
         
     # Project
     if parsed.get('project_name'):
-        SYSTEM_INBOX_ID = '00000000-0000-0000-0000-000000000000'
-        proj_name_lower = parsed['project_name'].lower()
-        if proj_name_lower in ['inbox', 'none', 'clear']:
-            shared_update_args['project_id'] = SYSTEM_INBOX_ID
-        else:
-            proj_id = None
-            for p in metadata.get('projects', []):
-                if p.get('name', '').lower() == proj_name_lower:
-                    proj_id = p.get('id')
-                    break
-            if not proj_id:
-                proj_id = str(uuid.uuid4())
-                commands.append({
-                    "type": "project_add",
-                    "uuid": str(uuid.uuid4()),
-                    "args": {"id": proj_id, "name": parsed['project_name']}
-                })
-            shared_update_args['project_id'] = proj_id
+        resolved_proj = get_project_id(client, parsed['project_name'], commands)
+        if resolved_proj is False:
+            return
+        if resolved_proj:
+            shared_update_args['project_id'] = resolved_proj
     
     # Due Date
     if parsed.get('clear_due_date'):
@@ -234,22 +275,13 @@ def cmd_mod(args):
     # Pre-compute Add Labels
     add_label_ids = []
     for lname in parsed.get('label_add', []):
-        lname_lower = lname.lower()
-        l_id = None
-        for l in metadata.get('labels', []):
-            if l.get('name', '').lower() == lname_lower:
-                l_id = l.get('id')
-                break
-        if not l_id:
-            l_id = str(uuid.uuid4())
-            commands.append({
-                "type": "label_add",
-                "uuid": str(uuid.uuid4()),
-                "args": {"id": l_id, "name": lname}
-            })
-        add_label_ids.append(l_id)
+        l_id = get_label_id(client, lname, commands)
+        if l_id: add_label_ids.append(l_id)
         
     remove_label_names = [ln.lower() for ln in parsed.get('label_remove', [])]
+    
+    # Fetch latest metadata after any potential auto-refreshes in get_label_id/get_project_id
+    metadata = client.get_cached_metadata()
     
     for item in items:
         update_args = shared_update_args.copy()
@@ -353,19 +385,11 @@ def cmd_mv(args):
     target = args.project.replace('#', '').strip()
     
     if target.lower() not in ['inbox', 'none', 'clear', '']:
-        metadata = client.get_cached_metadata()
-        proj_id = None
-        for p in metadata.get('projects', []):
-            if p.get('name', '').lower() == target.lower():
-                proj_id = p.get('id')
-                break
-        if not proj_id:
-            proj_id = str(uuid.uuid4())
-            commands.append({
-                "type": "project_add",
-                "uuid": str(uuid.uuid4()),
-                "args": {"id": proj_id, "name": target}
-            })
+        resolved_proj = get_project_id(client, target, commands)
+        if resolved_proj is False:
+            return
+        if resolved_proj:
+            proj_id = resolved_proj
     
     commands.append({
         "type": "item_update",
