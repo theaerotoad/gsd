@@ -367,44 +367,6 @@ def cmd_rm(args):
     }])
     print(f"Task deleted: {args.id}")
 
-def cmd_mv(args):
-    client = ApiClient()
-    try:
-        user_id = client.login()
-    except Exception as e:
-        print(f"Error authenticating: {e}")
-        return
-        
-    full_id = resolve_short_id(client, args.id, user_id)
-    if not full_id: return
-    
-    SYSTEM_INBOX_ID = '00000000-0000-0000-0000-000000000000'
-    proj_id = SYSTEM_INBOX_ID
-    commands = []
-    
-    target = args.project.replace('#', '').strip()
-    
-    if target.lower() not in ['inbox', 'none', 'clear', '']:
-        resolved_proj = get_project_id(client, target, commands)
-        if resolved_proj is False:
-            return
-        if resolved_proj:
-            proj_id = resolved_proj
-    
-    commands.append({
-        "type": "item_update",
-        "uuid": str(uuid.uuid4()),
-        "args": {"id": full_id, "project_id": proj_id}
-    })
-    
-    try:
-        client.sync_commands(commands)
-        if len(commands) > 1 and os.path.exists(Config.CACHE_FILE):
-            os.remove(Config.CACHE_FILE)
-        print(f"Task {args.id} moved to project '{target or 'Inbox'}'")
-    except Exception as e:
-        print(f"Error moving task: {e}")
-
 
 def cmd_ls(args):
     """
@@ -498,11 +460,6 @@ def main():
     rm_parser = subparsers.add_parser("rm", help="Delete a task")
     rm_parser.add_argument("id", help="Task ID (short UUID)")
     
-    # The 'mv' command
-    mv_parser = subparsers.add_parser("mv", help="Move a task to a different project (or Inbox)")
-    mv_parser.add_argument("id", help="Task ID (short UUID)")
-    mv_parser.add_argument("project", help="Project name (e.g. '#work' or 'inbox')")
-    
     # The 'mod' command
     mod_parser = subparsers.add_parser("mod", help="Modify attributes on one or more tasks")
     mod_parser.add_argument("id", help="Task ID(s) (comma-separated short UUIDs)")
@@ -525,8 +482,6 @@ def main():
         cmd_undo(args)
     elif args.command == "rm":
         cmd_rm(args)
-    elif args.command == "mv":
-        cmd_mv(args)
     elif args.command == "mod":
         cmd_mod(args)
     elif args.command == "edit":

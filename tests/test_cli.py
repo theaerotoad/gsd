@@ -365,31 +365,3 @@ class TestCliCommands:
         assert cmds[0]["type"] == "item_update"
         assert cmds[0]["args"]["id"] == "full-uuid-1234"
         assert cmds[0]["args"]["content"] == "New title here"
-
-    @patch('gsd.ApiClient')
-    def test_cmd_mv(self, MockClient):
-        mock_client = MockClient.return_value
-        mock_client.login.return_value = "user-123"
-        mock_client.query.return_value = [{"id": "full-uuid-1234", "current_labels": ""}]
-        mock_client.get_cached_metadata.return_value = {"projects": []}
-        
-        # Test moving to Inbox
-        args = Namespace(id="full", project="inbox", command="mv")
-        gsd.cmd_mv(args)
-        
-        # The mock retains the last call's arguments
-        cmds = mock_client.sync_commands.call_args[0][0]
-        assert len(cmds) == 1
-        assert cmds[0]["type"] == "item_update"
-        assert cmds[0]["args"]["project_id"] == "00000000-0000-0000-0000-000000000000"
-        
-        # Test moving to a new project
-        args = Namespace(id="full", project="#newproj", command="mv")
-        gsd.cmd_mv(args)
-        
-        cmds = mock_client.sync_commands.call_args[0][0]
-        assert len(cmds) == 2
-        assert cmds[0]["type"] == "project_add"
-        assert cmds[0]["args"]["name"] == "newproj"
-        assert cmds[1]["type"] == "item_update"
-        assert cmds[1]["args"]["project_id"] == cmds[0]["args"]["id"]
