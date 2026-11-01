@@ -63,9 +63,11 @@ def test_sync_item_add_and_update(client):
     data = res.get_json()
     assert cmd_add_uuid in data['processed']
     assert data['sync_token'] > 0
-    assert len(data['updates']) == 1
-    assert data['updates'][0]['id'] == item_id
-    assert data['updates'][0]['content'] == 'Test task'
+    
+    items_updated = [u for u in data['updates'] if u.get('type') == 'item']
+    assert len(items_updated) == 1
+    assert items_updated[0]['id'] == item_id
+    assert items_updated[0]['content'] == 'Test task'
 
     sync_token = data['sync_token']
 
@@ -92,8 +94,10 @@ def test_sync_item_add_and_update(client):
     assert res2.status_code == 200
     data2 = res2.get_json()
     assert cmd_update_uuid in data2['processed']
-    assert len(data2['updates']) == 1
-    assert data2['updates'][0]['content'] == 'Updated task'
+    
+    items_updated_2 = [u for u in data2['updates'] if u.get('type') == 'item' and u.get('id') == item_id]
+    assert len(items_updated_2) == 1
+    assert items_updated_2[0]['content'] == 'Updated task'
 
 def test_sync_lww_stale_update(client):
     user_res = client.post('/api/login', json={'username': 'dave'})
@@ -134,7 +138,9 @@ def test_sync_lww_stale_update(client):
     assert cmd_update_uuid in data['processed']
     
     # Content should not be updated since the timestamp is older
-    assert data['updates'][0]['content'] == 'Original'
+    items_updated = [u for u in data['updates'] if u.get('type') == 'item' and u.get('id') == item_id]
+    assert len(items_updated) == 1
+    assert items_updated[0]['content'] == 'Original'
 
 def test_sync_item_delete(client):
     user_res = client.post('/api/login', json={'username': 'eve'})
@@ -353,3 +359,68 @@ def test_query_endpoint_mutation_blocked(client):
     error_msg = res.get_json()['error']
     assert 'Database Execution Error' in error_msg
     assert 'readonly database' in error_msg.lower()
+
+
+def test_sync_full_seed_propagation(client):
+    """
+    Ensures that a full sync (sync_token = 0) properly sends down the system seeds
+    (default projects and labels) which were seeded during initialization and have
+    no transaction_log entries.
+    """
+    user_res = client.post('/api/login', json={'username': 'seed_tester'})
+    user_id = user_res.get_json()['user_id']
+    
+    res = client.post('/api/sync', json={
+        'user_id': user_id,
+        'sync_token': 0,
+        'commands': []
+    })
+    
+    assert res.status_code == 200
+    data = res.get_json()
+    updates = data['updates']
+    
+    # Verify System Projects
+    projects = [u for u in updates if u.get('type') == 'project']
+    proj_ids = [p['id'] for p in projects]
+    assert '00000000-0000-0000-0000-000000000000' in proj_ids  # Inbox
+    assert '00000000-0000-0000-0000-000000000001' in proj_ids  # Personal
+    assert '00000000-0000-0000-0000-000000000002' in proj_ids  # Work
+    
+    # Verify System Labels
+    labels = [u for u in updates if u.get('type') == 'label']
+    label_ids = [l['id'] for l in labels]
+    assert '00000000-0000-0000-0000-000000000010' in label_ids  # calls
+    assert '00000000-0000-0000-0000-000000000011' in label_ids  # errands
+
+
+def test_sync_delta_skips_seeds(client):
+    """
+    Ensures that a delta sync (sync_token > 0) does not unnecessarily send down
+    system seeds if they haven't been modified.
+    """
+    user_res = client.post('/api/login', json={'username': 'delta_tester'})
+    user_id = user_res.get_json()['user_id']
+    
+    # 1. Get initial token
+    res1 = client.post('/api/sync', json={
+        'user_id': user_id,
+        'sync_token': 0,
+        'commands': []
+    })
+    token = res1.get_json()['sync_token']
+    assert token > 0
+    
+    # 2. Perform delta sync
+    res2 = client.post('/api/sync', json={
+        'user_id': user_id,
+        'sync_token': token,
+        'commands': []
+    })
+    
+    data = res2.get_json()
+    updates = data['updates']
+    
+    # System seeds shouldn't be sent down again since they weren't in the delta log
+    system_seeds = [u for u in updates if u.get('id', '').startswith('00000000-0000-0000-0000-')]
+    assert len(system_seeds) == 0
