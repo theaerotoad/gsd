@@ -587,7 +587,7 @@ def cmd_proj(args):
         try:
             client.sync_commands([cmd])
             if os.path.exists(Config.CACHE_FILE): os.remove(Config.CACHE_FILE)
-            print(f"Project deleted.")
+            print(f"Project deleted. Its tasks and sub-projects have been moved to the Inbox.")
         except Exception as e:
             print(f"Error deleting project: {e}")
 

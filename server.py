@@ -515,15 +515,34 @@ def process_commands(conn, commands, user_id):
 
             elif cmd_type == 'project_delete':
                 proj_id = args.get('id')
-                cursor.execute("UPDATE projects SET is_deleted = 1 WHERE id = ?", (proj_id,))
-                cursor.execute("UPDATE items SET is_deleted = 1 WHERE project_id = ?", (proj_id,))
-                cursor.execute("INSERT INTO transaction_log (cmd_uuid, table_affected, row_id, operation) VALUES (?, 'projects', ?, 'DELETE')", (cmd_uuid, proj_id))
                 
+                # Fetch affected rows BEFORE modifying
                 cursor.execute("SELECT id FROM items WHERE project_id = ?", (proj_id,))
                 sub_items = cursor.fetchall()
-                for sub in sub_items:
-                     sub_uuid = str(uuid.uuid4())
-                     cursor.execute("INSERT INTO transaction_log (cmd_uuid, table_affected, row_id, operation) VALUES (?, 'items', ?, 'DELETE')", (sub_uuid, sub['id']))
+                
+                cursor.execute("SELECT id FROM projects WHERE parent_id = ?", (proj_id,))
+                sub_projs = cursor.fetchall()
+                
+                # Soft-delete the project
+                cursor.execute("UPDATE projects SET is_deleted = 1 WHERE id = ?", (proj_id,))
+                cursor.execute("INSERT INTO transaction_log (cmd_uuid, table_affected, row_id, operation) VALUES (?, 'projects', ?, 'DELETE')", (cmd_uuid, proj_id))
+                
+                # Move items to Inbox instead of deleting them
+                if sub_items:
+                    inbox_id = '00000000-0000-0000-0000-000000000000'
+                    update_time = cmd_time or datetime.datetime.now(datetime.timezone.utc).isoformat()
+                    cursor.execute("UPDATE items SET project_id = ?, updated_at = ? WHERE project_id = ?", (inbox_id, update_time, proj_id))
+                    
+                    for sub in sub_items:
+                        sub_uuid = str(uuid.uuid4())
+                        cursor.execute("INSERT INTO transaction_log (cmd_uuid, table_affected, row_id, operation) VALUES (?, 'items', ?, 'UPDATE')", (sub_uuid, sub['id']))
+                        
+                # Move sub-projects to Root (parent_id = NULL)
+                if sub_projs:
+                    cursor.execute("UPDATE projects SET parent_id = NULL WHERE parent_id = ?", (proj_id,))
+                    for sp in sub_projs:
+                        sp_uuid = str(uuid.uuid4())
+                        cursor.execute("INSERT INTO transaction_log (cmd_uuid, table_affected, row_id, operation) VALUES (?, 'projects', ?, 'UPDATE')", (sp_uuid, sp['id']))
 
             elif cmd_type == 'project_share':
                 proj_id = args.get('id')
