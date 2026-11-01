@@ -1,0 +1,229 @@
+import re
+from datetime import datetime
+import dateparser
+from dateparser.search import search_dates
+from dateutil.rrule import rrule, DAILY, WEEKLY, MONTHLY, YEARLY, MO, TU, WE, TH, FR, SA, SU
+
+FREQ_MAP = {'DAILY': DAILY, 'WEEKLY': WEEKLY, 'MONTHLY': MONTHLY, 'YEARLY': YEARLY}
+DAY_MAP = {'MO': MO, 'TU': TU, 'WE': WE, 'TH': TH, 'FR': FR, 'SA': SA, 'SU': SU}
+MONTH_MAP = {
+    'jan': 1, 'feb': 2, 'mar': 3, 'apr': 4, 'may': 5, 'jun': 6,
+    'jul': 7, 'aug': 8, 'sep': 9, 'oct': 10, 'nov': 11, 'dec': 12
+}
+ORDINAL_MAP = {
+    'first': 1, '1st': 1, 'second': 2, '2nd': 2, 'third': 3, '3rd': 3,
+    'fourth': 4, '4th': 4, 'fifth': 5, '5th': 5, 'last': -1
+}
+
+def extract_recurrence_intent(text):
+    normalized = text.lower()
+
+    # 1. Shorthand "every 3w"
+    m = re.search(r'every(!)?\s+(\d+)([dwmy])\b', normalized)
+    if m:
+        unit_map = {'d': 'DAILY', 'w': 'WEEKLY', 'm': 'MONTHLY', 'y': 'YEARLY'}
+        return {
+            'type': 'relative' if m.group(1) else 'absolute',
+            'frequency': unit_map[m.group(3)],
+            'interval': int(m.group(2)),
+            'text': text[m.start():m.end()],
+            'start': m.start(),
+            'end': m.end()
+        }
+
+    # 2. Explicit Units "every 3 days", "every other week"
+    m = re.search(r'every(!)?\s*(other)?\s*(\d+)?\s*(day|week|month|year)s?\b', normalized)
+    if m:
+        is_other = bool(m.group(2))
+        interval = int(m.group(3)) if m.group(3) else 1
+        interval = 2 if is_other else interval
+        unit_str = m.group(4)
+        freq = 'DAILY'
+        if unit_str.startswith('week'): freq = 'WEEKLY'
+        if unit_str.startswith('month'): freq = 'MONTHLY'
+        if unit_str.startswith('year'): freq = 'YEARLY'
+        return {
+            'type': 'relative' if m.group(1) else 'absolute',
+            'frequency': freq,
+            'interval': interval,
+            'text': text[m.start():m.end()],
+            'start': m.start(),
+            'end': m.end()
+        }
+
+    # 3. Adverbs "daily", "weekly"
+    m = re.search(r'\b(daily|weekly|monthly|yearly)\b', normalized)
+    if m:
+        return {
+            'type': 'absolute',
+            'frequency': m.group(1).upper(),
+            'interval': 1,
+            'text': text[m.start():m.end()],
+            'start': m.start(),
+            'end': m.end()
+        }
+
+    # 4. Specific Date Yearly "every jan 22"
+    m = re.search(r'every(!)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(\d{1,2})(st|nd|rd|th)?\b', normalized)
+    if m:
+        return {
+            'type': 'relative' if m.group(1) else 'absolute',
+            'frequency': 'YEARLY',
+            'interval': 1,
+            'by_month': MONTH_MAP[m.group(2)[:3]],
+            'by_month_day': int(m.group(3)),
+            'text': text[m.start():m.end()],
+            'start': m.start(),
+            'end': m.end()
+        }
+
+    # 5. Complex Day "every other third thursday"
+    m = re.search(r'every(!)?\s*(other)?\s*(first|second|third|fourth|fifth|last|\d+(?:st|nd|rd|th))?\s*(mon|tue|wed|thu|fri|sat|sun)[a-z]*(\s+of\s+the\s+month)?\b', normalized)
+    if m:
+        is_other = bool(m.group(2))
+        ordinal_str = m.group(3)
+        day_str = m.group(4)[:2].upper() 
+        
+        freq = 'WEEKLY'
+        by_day = day_str
+        
+        if ordinal_str:
+            freq = 'MONTHLY'
+            ordinal = ORDINAL_MAP.get(ordinal_str)
+            if ordinal is None:
+                ordinal = int(re.sub(r'\D', '', ordinal_str))
+            by_day = f"{ordinal}{day_str}"
+
+        return {
+            'type': 'relative' if m.group(1) else 'absolute',
+            'frequency': freq,
+            'interval': 2 if is_other else 1,
+            'by_day': by_day,
+            'text': text[m.start():m.end()],
+            'start': m.start(),
+            'end': m.end()
+        }
+
+    return None
+
+
+def generate_rrule(intent, start_date):
+    freq = FREQ_MAP[intent['frequency']]
+    kw = {'dtstart': start_date, 'interval': intent.get('interval', 1)}
+    
+    if 'by_month' in intent: kw['bymonth'] = intent['by_month']
+    if 'by_month_day' in intent: kw['bymonthday'] = intent['by_month_day']
+    if 'by_day' in intent:
+        m = re.match(r'^(-?\d+)?([A-Z]{2})$', intent['by_day'])
+        if m:
+            nth = int(m.group(1)) if m.group(1) else None
+            kw['byweekday'] = DAY_MAP[m.group(2)](nth) if nth else DAY_MAP[m.group(2)]
+    
+    rr = rrule(freq, **kw)
+    r_str = str(rr)
+    if "RRULE:" in r_str:
+        return r_str.split("RRULE:")[1]
+    return r_str
+
+
+def parse(text, ref_date=None, **kwargs):
+    if ref_date is None:
+        ref_date = datetime.now()
+        
+    recurrence = extract_recurrence_intent(text)
+    text_to_parse_for_date = text
+    
+    if recurrence:
+        text_to_parse_for_date = text[:recurrence['start']] + text[recurrence['end']:]
+        
+    settings = {'RELATIVE_BASE': ref_date, 'PREFER_DATES_FROM': 'future'}
+    dates_found = search_dates(text_to_parse_for_date, settings=settings) or []
+    
+    valid_matches = []
+    # 'at' is deliberately omitted to prevent standalone time extraction (e.g. "Meeting at 2:15pm")
+    prepositions = ['on', 'due', 'by', 'starting', 'starts', 'from', 'in', 'until', 'till']
+    standalone = ['today', 'tomorrow', 'tonight', 'yesterday', 'next', 'last', 'this']
+    
+    for match_text, parsed_date in dates_found:
+        first_word = match_text.lower().split()[0]
+        
+        # 1. Match if it starts with an explicit trigger word
+        if first_word in prepositions or first_word in standalone:
+            valid_matches.append({'text': match_text, 'date': parsed_date})
+            continue
+            
+        # 2. Match if the original text immediately preceding the match was a trigger word
+        idx = text_to_parse_for_date.find(match_text)
+        if idx > 0:
+            prefix_text = text_to_parse_for_date[:idx].strip()
+            if prefix_text:
+                prev_word = prefix_text.split()[-1].lower()
+                if prev_word in prepositions:
+                    start_idx = text_to_parse_for_date.find(prev_word, max(0, idx - len(prev_word) - 5))
+                    full_match = text_to_parse_for_date[start_idx : idx + len(match_text)]
+                    valid_matches.append({'text': full_match, 'date': parsed_date})
+                    continue
+
+    date_token = valid_matches[0] if valid_matches else None
+    
+    anchor_date = date_token['date'] if date_token else ref_date
+    due_date = None
+    rec_obj = None
+    
+    if recurrence:
+        freq = FREQ_MAP[recurrence['frequency']]
+        kw = {'dtstart': anchor_date, 'interval': recurrence.get('interval', 1)}
+        if 'by_month' in recurrence: kw['bymonth'] = recurrence['by_month']
+        if 'by_month_day' in recurrence: kw['bymonthday'] = recurrence['by_month_day']
+        if 'by_day' in recurrence:
+            m = re.match(r'^(-?\d+)?([A-Z]{2})$', recurrence['by_day'])
+            if m:
+                nth = int(m.group(1)) if m.group(1) else None
+                kw['byweekday'] = DAY_MAP[m.group(2)](nth) if nth else DAY_MAP[m.group(2)]
+        
+        rr = rrule(freq, **kw)
+        first_inst = rr.after(anchor_date, inc=True)
+        due_date = first_inst if first_inst else anchor_date
+        
+        rec_obj = {
+            'type': recurrence['type'],
+            'text': recurrence['text'],
+            'rrule_string': generate_rrule(recurrence, due_date),
+            'frequency': recurrence['frequency'], 
+        }
+        for k in ['interval', 'by_month', 'by_month_day', 'by_day']:
+            if k in recurrence: rec_obj[k] = recurrence[k]
+    else:
+        due_date = date_token['date'] if date_token else None
+        
+    matches_to_remove = []
+    if date_token:
+        idx = text.find(date_token['text'])
+        if idx != -1:
+            matches_to_remove.append((idx, idx + len(date_token['text']), date_token['text']))
+    if recurrence:
+        matches_to_remove.append((recurrence['start'], recurrence['end'], recurrence['text']))
+        
+    matches_to_remove.sort(key=lambda x: x[0], reverse=True)
+    clean_title = text
+    for start, end, t in matches_to_remove:
+        clean_title = clean_title[:start] + " " + clean_title[end:]
+        
+    clean_title = re.sub(r'\s+', ' ', clean_title).strip()
+    
+    connectors = ['starting', 'starts', 'start', 'from', 'at', 'on', 'of', 'by', 'due', 'every']
+    pattern = re.compile(r'\s+(' + '|'.join(connectors) + r')$', re.IGNORECASE)
+    prev = None
+    while clean_title != prev:
+        prev = clean_title
+        clean_title = pattern.sub('', clean_title).strip()
+        
+    return {
+        'title': clean_title,
+        'due_date': due_date,
+        'recurrence': rec_obj,
+        'meta': {
+            'original': text,
+            'date_text_matches': [m[2] for m in matches_to_remove]
+        }
+    }
