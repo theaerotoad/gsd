@@ -17,8 +17,7 @@ ORDINAL_MAP = {
 
 def extract_recurrence_intent(text):
     normalized = text.lower()
-
-    # 1. Shorthand "every 3w"
+    
     m = re.search(r'every(!)?\s+(\d+)([dwmy])\b', normalized)
     if m:
         unit_map = {'d': 'DAILY', 'w': 'WEEKLY', 'm': 'MONTHLY', 'y': 'YEARLY'}
@@ -31,7 +30,6 @@ def extract_recurrence_intent(text):
             'end': m.end()
         }
 
-    # 2. Explicit Units "every 3 days", "every other week"
     m = re.search(r'every(!)?\s*(other)?\s*(\d+)?\s*(day|week|month|year)s?\b', normalized)
     if m:
         is_other = bool(m.group(2))
@@ -51,7 +49,6 @@ def extract_recurrence_intent(text):
             'end': m.end()
         }
 
-    # 3. Adverbs "daily", "weekly"
     m = re.search(r'\b(daily|weekly|monthly|yearly)\b', normalized)
     if m:
         return {
@@ -63,7 +60,6 @@ def extract_recurrence_intent(text):
             'end': m.end()
         }
 
-    # 4. Specific Date Yearly "every jan 22"
     m = re.search(r'every(!)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(\d{1,2})(st|nd|rd|th)?\b', normalized)
     if m:
         return {
@@ -77,7 +73,6 @@ def extract_recurrence_intent(text):
             'end': m.end()
         }
 
-    # 5. Complex Day "every other third thursday"
     m = re.search(r'every(!)?\s*(other)?\s*(first|second|third|fourth|fifth|last|\d+(?:st|nd|rd|th))?\s*(mon|tue|wed|thu|fri|sat|sun)[a-z]*(\s+of\s+the\s+month)?\b', normalized)
     if m:
         is_other = bool(m.group(2))
@@ -106,7 +101,6 @@ def extract_recurrence_intent(text):
 
     return None
 
-
 def generate_rrule(intent, start_date):
     freq = FREQ_MAP[intent['frequency']]
     kw = {'dtstart': start_date, 'interval': intent.get('interval', 1)}
@@ -126,7 +120,6 @@ def generate_rrule(intent, start_date):
     if "RRULE:" in r_str:
         return r_str.split("RRULE:")[1]
     return r_str
-
 
 def simple_search_dates(text, ref_date):
     matches = []
@@ -169,7 +162,7 @@ def simple_search_dates(text, ref_date):
                 d = d.replace(year=d.year + 1)
             matches.append((m.group(0), d))
         except ValueError:
-            pass # Invalid date like Feb 30
+            pass
             
     # 4. Bare Day (e.g. "Friday")
     m = re.search(r'\b(' + '|'.join(days) + r')\b', text, re.IGNORECASE)
@@ -192,7 +185,6 @@ def parse(text, ref_date=None, **kwargs):
         
     original_text = text
 
-    # Extract Priority
     priority = None
     p_match = re.search(r'(?:^|\s)p([1-4])(?:\s|$)', text, re.IGNORECASE)
     if p_match:
@@ -200,7 +192,6 @@ def parse(text, ref_date=None, **kwargs):
         text = text[:p_match.start()] + ' ' + text[p_match.end():]
         text = text.strip()
 
-    # Extract Projects
     project_name = None
     proj_match = re.search(r'(?:^|\s)#(\w[\w-]*)', text)
     if proj_match:
@@ -208,7 +199,6 @@ def parse(text, ref_date=None, **kwargs):
         text = text[:proj_match.start()] + ' ' + text[proj_match.end():]
         text = text.strip()
 
-    # Extract Labels (+/-)
     label_add = []
     label_remove = []
     for l_match in re.finditer(r'(?:^|\s)([+-])?@(\w[\w-]*)', text):
@@ -221,7 +211,6 @@ def parse(text, ref_date=None, **kwargs):
     text = re.sub(r'(?:^|\s)[+-]?@(\w[\w-]*)', ' ', text)
     text = re.sub(r'\s+', ' ', text).strip()
     
-    # Extract clear due date flag
     clear_due_date = False
     clear_match = re.search(r'\b(no due date|remove due date|clear due date)\b', text, re.IGNORECASE)
     if clear_match:
@@ -229,7 +218,6 @@ def parse(text, ref_date=None, **kwargs):
         text = text[:clear_match.start()] + ' ' + text[clear_match.end():]
         text = text.strip()
 
-    # Strictly require a trigger word to parse dates, mimicking Web UI behavior
     trigger_match = re.search(r'\b(on|due|every|today|tomorrow|next|starting|starts|this|last)\b', text, re.IGNORECASE)
     if not trigger_match and not clear_due_date:
         return {
@@ -256,20 +244,16 @@ def parse(text, ref_date=None, **kwargs):
         dates_found = search_dates(text_to_parse_for_date, settings=settings, languages=['en']) or []
     
     valid_matches = []
-    # 'at' is deliberately omitted to prevent standalone time extraction (e.g. "Meeting at 2:15pm")
     prepositions = ['on', 'due', 'by', 'starting', 'starts', 'from', 'in', 'until', 'till']
     standalone = ['today', 'tomorrow', 'tonight', 'yesterday', 'next', 'last', 'this']
     triggers = prepositions + standalone
     
     for match_text, parsed_date in dates_found:
         first_word = match_text.lower().split()[0]
-        
-        # 1. Match if it starts with an explicit trigger word
         if first_word in triggers:
             valid_matches.append({'text': match_text, 'date': parsed_date})
             continue
             
-        # 2. Match if the original text immediately preceding the match was a trigger word
         idx = text_to_parse_for_date.find(match_text)
         if idx > 0:
             prefix_text = text_to_parse_for_date[:idx].strip()

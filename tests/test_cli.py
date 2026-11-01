@@ -140,7 +140,7 @@ class TestCliCommands:
         }
         
         # Test NLP parsing passed directly to API client execution
-        args = Namespace(text="Fix bug #work @urgent p2 due tomorrow")
+        args = Namespace(text=["Fix", "bug", "#work", "@urgent", "p2", "due", "tomorrow"], command="add")
         gsd.cmd_add(args)
         
         mock_client.sync_commands.assert_called_once()
@@ -177,7 +177,7 @@ class TestCliCommands:
             "labels": []
         }
         
-        args = Namespace(text="New thing #unknown @newlabel")
+        args = Namespace(text="New thing #unknown @newlabel", command="add")
         gsd.cmd_add(args)
         
         mock_client.sync_commands.assert_called_once()
@@ -194,7 +194,7 @@ class TestCliCommands:
     def test_cmd_do(self, MockClient):
         mock_client = MockClient.return_value
         mock_client.login.return_value = "user-123"
-        mock_client.query.return_value = [{"id": "full-uuid-1234"}]
+        mock_client.query.return_value = [{"id": "full-uuid-1234", "current_labels": ""}]
         
         args = Namespace(id="full-uu", command="do")
         gsd.cmd_do(args)
@@ -215,7 +215,7 @@ class TestCliCommands:
     def test_cmd_rm(self, MockClient):
         mock_client = MockClient.return_value
         mock_client.login.return_value = "user-123"
-        mock_client.query.return_value = [{"id": "full-uuid-1234"}]
+        mock_client.query.return_value = [{"id": "full-uuid-1234", "current_labels": ""}]
         
         args = Namespace(id="full", command="rm")
         gsd.cmd_rm(args)
@@ -223,41 +223,6 @@ class TestCliCommands:
         mock_client.sync_commands.assert_called_once()
         cmds = mock_client.sync_commands.call_args[0][0]
         assert cmds[0]["type"] == "item_delete"
-
-    @patch('gsd.ApiClient')
-    def test_cmd_mod(self, MockClient, mock_cache):
-        mock_client = MockClient.return_value
-        mock_client.login.return_value = "user-123"
-        
-        # We need to return an item dict for resolve_item
-        mock_client.query.return_value = [{
-            "id": "full-uuid-1234",
-            "content": "Old title",
-            "priority": 4,
-            "project_id": "old-proj",
-            "current_labels": "lbl-errands"
-        }]
-        mock_client.get_cached_metadata.return_value = {
-            "projects": [{"id": "proj-uuid", "name": "work"}],
-            "labels": [{"id": "lbl-errands", "name": "errands"}, {"id": "lbl-calls", "name": "calls"}]
-        }
-        
-        args = Namespace(id="full", text="New title #work p1 +@calls -@errands remove due date", command="mod")
-        gsd.cmd_mod(args)
-        
-        cmds = mock_client.sync_commands.call_args[0][0]
-        assert len(cmds) == 1
-        item_cmd = cmds[0]
-        assert item_cmd["type"] == "item_update"
-        assert item_cmd["args"]["id"] == "full-uuid-1234"
-        assert item_cmd["args"]["content"] == "New title"
-        assert item_cmd["args"]["priority"] == 1
-        assert item_cmd["args"]["project_id"] == "proj-uuid"
-        assert item_cmd["args"]["due_date"] is None
-        
-        # Check label modifications
-        assert "lbl-calls" in item_cmd["args"]["label_ids"]
-        assert "lbl-errands" not in item_cmd["args"]["label_ids"]
 
     @patch('gsd.ApiClient')
     def test_cmd_mod_list_text(self, MockClient, mock_cache):
@@ -286,12 +251,55 @@ class TestCliCommands:
         item_cmd = cmds[0]
         assert "lbl-calls" in item_cmd["args"]["label_ids"]
         assert "lbl-errands" not in item_cmd["args"]["label_ids"]
+        # content should NOT be in args because mod only changes attributes
+        assert "content" not in item_cmd["args"]
+
+    @patch('gsd.ApiClient')
+    def test_cmd_mod_multiple_ids(self, MockClient, mock_cache):
+        mock_client = MockClient.return_value
+        mock_client.login.return_value = "user-123"
+        
+        def mock_query(sql):
+            if "abc1" in sql: return [{"id": "abc1-full", "current_labels": ""}]
+            if "def2" in sql: return [{"id": "def2-full", "current_labels": ""}]
+            return []
+            
+        mock_client.query.side_effect = mock_query
+        mock_client.get_cached_metadata.return_value = {"projects": [], "labels": []}
+        
+        args = Namespace(id="abc1,", text=["def2", "p1"], command="mod")
+        gsd.cmd_mod(args)
+        
+        cmds = mock_client.sync_commands.call_args[0][0]
+        # Should be two item_update commands
+        assert len(cmds) == 2
+        assert cmds[0]["args"]["id"] == "abc1-full"
+        assert cmds[0]["args"]["priority"] == 1
+        assert cmds[1]["args"]["id"] == "def2-full"
+        assert cmds[1]["args"]["priority"] == 1
+
+    @patch('gsd.ApiClient')
+    def test_cmd_edit(self, MockClient):
+        mock_client = MockClient.return_value
+        mock_client.login.return_value = "user-123"
+        
+        # Edit command resolves item just to check it exists and get full UUID
+        mock_client.query.return_value = [{"id": "full-uuid-1234", "current_labels": ""}]
+        
+        args = Namespace(id="full", text=["New", "title", "here"], command="edit")
+        gsd.cmd_edit(args)
+        
+        cmds = mock_client.sync_commands.call_args[0][0]
+        assert len(cmds) == 1
+        assert cmds[0]["type"] == "item_update"
+        assert cmds[0]["args"]["id"] == "full-uuid-1234"
+        assert cmds[0]["args"]["content"] == "New title here"
 
     @patch('gsd.ApiClient')
     def test_cmd_mv(self, MockClient):
         mock_client = MockClient.return_value
         mock_client.login.return_value = "user-123"
-        mock_client.query.return_value = [{"id": "full-uuid-1234"}]
+        mock_client.query.return_value = [{"id": "full-uuid-1234", "current_labels": ""}]
         mock_client.get_cached_metadata.return_value = {"projects": []}
         
         # Test moving to Inbox

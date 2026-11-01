@@ -2,6 +2,7 @@
 import argparse
 import uuid
 import os
+import re
 from cli.api_client import ApiClient
 from cli.query_compiler import QueryCompiler
 from cli.nlp_processor import parse
@@ -158,35 +159,49 @@ def cmd_mod(args):
     except Exception as e:
         print(f"Error authenticating: {e}")
         return
+
+    raw_str = " ".join([args.id] + args.text).strip()
+    
+    # Isolate comma-separated IDs from the rest of the text
+    m = re.match(r'^([a-fA-F0-9\-]+(?:\s*,\s*[a-fA-F0-9\-]+)*)(?:\s+(.*))?$', raw_str)
+    if not m:
+        print("Error: Could not parse IDs and modification text. Format: gsd mod id1, id2 +@label p1")
+        return
         
-    text = " ".join(args.text).strip() if isinstance(args.text, list) else str(args.text or "").strip()
-    if not text:
+    ids_str = m.group(1)
+    mod_text = m.group(2) or ""
+    
+    if not mod_text.strip():
         print("Error: Modifications text is required.")
         return
         
-    item = resolve_item(client, args.id, user_id)
-    if not item: return
+    short_ids = [s.strip() for s in ids_str.split(',')]
     
-    parsed = parse(text)
+    # Resolve all items first
+    items = []
+    for sid in short_ids:
+        item = resolve_item(client, sid, user_id)
+        if not item:
+            return
+        items.append(item)
+    
+    parsed = parse(mod_text)
     metadata = client.get_cached_metadata()
     commands = []
     
-    update_args = {"id": item['id']}
+    # Pre-compute shared attributes (Project, Due Date, Priority)
+    shared_update_args = {}
     
-    # Title
-    if parsed.get('title'):
-        update_args['content'] = parsed['title']
-        
     # Priority
     if parsed.get('priority') is not None:
-        update_args['priority'] = parsed['priority']
+        shared_update_args['priority'] = parsed['priority']
         
     # Project
     if parsed.get('project_name'):
         SYSTEM_INBOX_ID = '00000000-0000-0000-0000-000000000000'
         proj_name_lower = parsed['project_name'].lower()
         if proj_name_lower in ['inbox', 'none', 'clear']:
-            update_args['project_id'] = SYSTEM_INBOX_ID
+            shared_update_args['project_id'] = SYSTEM_INBOX_ID
         else:
             proj_id = None
             for p in metadata.get('projects', []):
@@ -200,39 +215,24 @@ def cmd_mod(args):
                     "uuid": str(uuid.uuid4()),
                     "args": {"id": proj_id, "name": parsed['project_name']}
                 })
-            update_args['project_id'] = proj_id
+            shared_update_args['project_id'] = proj_id
     
     # Due Date
     if parsed.get('clear_due_date'):
-        update_args['due_date'] = None
-        update_args['due_string'] = None
-        update_args['rrule'] = None
+        shared_update_args['due_date'] = None
+        shared_update_args['due_string'] = None
+        shared_update_args['rrule'] = None
     elif parsed.get('due_date'):
-        update_args['due_date'] = parsed['due_date'].isoformat()
+        shared_update_args['due_date'] = parsed['due_date'].isoformat()
         if parsed.get('recurrence'):
-            update_args['due_string'] = parsed['recurrence'].get('text')
-            update_args['rrule'] = parsed['recurrence'].get('rrule_string')
+            shared_update_args['due_string'] = parsed['recurrence'].get('text')
+            shared_update_args['rrule'] = parsed['recurrence'].get('rrule_string')
         else:
-            update_args['due_string'] = None
-            update_args['rrule'] = None
+            shared_update_args['due_string'] = None
+            shared_update_args['rrule'] = None
 
-    # Labels
-    current_labels = item.get('current_labels')
-    label_ids = set(current_labels.split(',')) if current_labels else set()
-    
-    labels_changed = False
-    
-    # Removes
-    for lname in parsed.get('label_remove', []):
-        lname_lower = lname.lower()
-        for l in metadata.get('labels', []):
-            if l.get('name', '').lower() == lname_lower:
-                if l.get('id') in label_ids:
-                    label_ids.remove(l.get('id'))
-                    labels_changed = True
-                break
-                
-    # Adds
+    # Pre-compute Add Labels
+    add_label_ids = []
     for lname in parsed.get('label_add', []):
         lname_lower = lname.lower()
         l_id = None
@@ -247,31 +247,79 @@ def cmd_mod(args):
                 "uuid": str(uuid.uuid4()),
                 "args": {"id": l_id, "name": lname}
             })
-        if l_id not in label_ids:
-            label_ids.add(l_id)
-            labels_changed = True
-
-    if labels_changed:
-        update_args['label_ids'] = list(label_ids)
-
-    # Check if any changes were made beyond the 'id'
-    if len(update_args) > 1:
-        commands.append({
-            "type": "item_update",
-            "uuid": str(uuid.uuid4()),
-            "args": update_args
-        })
+        add_label_ids.append(l_id)
         
+    remove_label_names = [ln.lower() for ln in parsed.get('label_remove', [])]
+    
+    for item in items:
+        update_args = shared_update_args.copy()
+        update_args['id'] = item['id']
+        
+        # Labels per item
+        current_labels = item.get('current_labels')
+        label_ids = set(current_labels.split(',')) if current_labels else set()
+        
+        labels_changed = False
+        
+        # Removes
+        for lname_lower in remove_label_names:
+            for l in metadata.get('labels', []):
+                if l.get('name', '').lower() == lname_lower:
+                    if l.get('id') in label_ids:
+                        label_ids.remove(l.get('id'))
+                        labels_changed = True
+                    break
+                    
+        # Adds
+        for l_id in add_label_ids:
+            if l_id not in label_ids:
+                label_ids.add(l_id)
+                labels_changed = True
+                
+        if labels_changed:
+            update_args['label_ids'] = list(label_ids)
+            
+        # Check if any changes were made beyond the 'id'
+        if len(update_args) > 1:
+            commands.append({
+                "type": "item_update",
+                "uuid": str(uuid.uuid4()),
+                "args": update_args
+            })
+            
     if commands:
         try:
             client.sync_commands(commands)
-            if len(commands) > 1 and os.path.exists(Config.CACHE_FILE):
+            if any(c['type'] in ['project_add', 'label_add'] for c in commands) and os.path.exists(Config.CACHE_FILE):
                 os.remove(Config.CACHE_FILE)
-            print(f"Task updated: {item['id'][:8]}")
+            print(f"Tasks updated: {', '.join(sid[:8] for sid in short_ids)}")
         except Exception as e:
             print(f"Error updating task: {e}")
     else:
         print("No modifications detected.")
+
+def cmd_edit(args):
+    client = ApiClient()
+    try:
+        user_id = client.login()
+    except Exception as e:
+        print(f"Error authenticating: {e}")
+        return
+        
+    text = " ".join(args.text).strip() if isinstance(args.text, list) else str(args.text or "").strip()
+    if not text:
+        print("Error: New title is required.")
+        return
+        
+    full_id = resolve_short_id(client, args.id, user_id)
+    if not full_id: return
+    
+    client.sync_commands([{
+        "type": "item_update",
+        "uuid": str(uuid.uuid4()),
+        "args": {"id": full_id, "content": text}
+    }])
+    print(f"Task {args.id} renamed to: '{text}'")
 
 
 def cmd_rm(args):
@@ -432,9 +480,14 @@ def main():
     mv_parser.add_argument("project", help="Project name (e.g. '#work' or 'inbox')")
     
     # The 'mod' command
-    mod_parser = subparsers.add_parser("mod", help="Modify an existing task using natural language")
-    mod_parser.add_argument("id", help="Task ID (short UUID)")
-    mod_parser.add_argument("text", nargs=argparse.REMAINDER, help="Modifications (e.g. '+@urgent -@calls p1 due tomorrow' or new title)")
+    mod_parser = subparsers.add_parser("mod", help="Modify attributes on one or more tasks")
+    mod_parser.add_argument("id", help="Task ID(s) (comma-separated short UUIDs)")
+    mod_parser.add_argument("text", nargs=argparse.REMAINDER, help="Modifications (e.g. '+@urgent -@calls p1 due tomorrow')")
+    
+    # The 'edit' command
+    edit_parser = subparsers.add_parser("edit", help="Edit the text/title of a task")
+    edit_parser.add_argument("id", help="Task ID (short UUID)")
+    edit_parser.add_argument("text", nargs=argparse.REMAINDER, help="The new task title")
 
     args = parser.parse_args()
     
@@ -452,6 +505,8 @@ def main():
         cmd_mv(args)
     elif args.command == "mod":
         cmd_mod(args)
+    elif args.command == "edit":
+        cmd_edit(args)
 
 if __name__ == "__main__":
     main()
