@@ -126,12 +126,14 @@ def init_db():
 
         # Phase 5: Global Seeding (Ensures API queries work before user edits)
         sys_projects = [
-            ('00000000-0000-0000-0000-000000000000', 'Inbox', 48),
-            ('00000000-0000-0000-0000-000000000001', 'Personal', 48),
-            ('00000000-0000-0000-0000-000000000002', 'Work', 49)
+            ('00000000-0000-0000-0000-000000000000', 'Inbox', 48, 1),
+            ('00000000-0000-0000-0000-000000000001', 'Personal', 48, 0),
+            ('00000000-0000-0000-0000-000000000002', 'Work', 49, 0)
         ]
-        for p_id, p_name, p_color in sys_projects:
-            cursor.execute("INSERT OR IGNORE INTO projects (id, name, color, is_deleted) VALUES (?, ?, ?, 0)", (p_id, p_name, p_color))
+        for p_id, p_name, p_color, is_inbox in sys_projects:
+            cursor.execute("INSERT OR IGNORE INTO projects (id, name, color, inbox_project, is_deleted) VALUES (?, ?, ?, ?, 0)", (p_id, p_name, p_color, is_inbox))
+            # Force update in case it was already inserted without the flag
+            cursor.execute("UPDATE projects SET inbox_project = ? WHERE id = ?", (is_inbox, p_id))
 
         sys_labels = [
             ('00000000-0000-0000-0000-000000000010', 'calls', 30),
