@@ -48,6 +48,8 @@ def resolve_short_id(client, short_id, user_id):
 
 def get_project_id(client, proj_name, commands=None):
     if not proj_name: return None
+    if proj_name.startswith('#'):
+        proj_name = proj_name[1:]
     SYSTEM_INBOX_ID = '00000000-0000-0000-0000-000000000000'
     proj_name_lower = proj_name.lower()
     if proj_name_lower in ['inbox', 'none', 'clear']:
@@ -105,6 +107,8 @@ def get_project_id(client, proj_name, commands=None):
 
 def get_label_id(client, label_name, commands=None):
     if not label_name: return None
+    if label_name.startswith('@'):
+        label_name = label_name[1:]
     lname_lower = label_name.lower()
     
     def _find(name, labels):
@@ -635,10 +639,7 @@ def cmd_proj(args, parser=None):
         if parsed.get('clear_parent'):
             update_args['parent_id'] = None
         elif parsed.get('parent_id'):
-            # The parser thinks it's a short_id for an item, but the user passed a project name.
-            # We must resolve it via get_project_id.
-            raw_parent_str = text[text.lower().find("parent:")+7:].split()[0]
-            new_parent_id = get_project_id(client, raw_parent_str)
+            new_parent_id = get_project_id(client, parsed['parent_id'])
             if new_parent_id == SYSTEM_INBOX_ID:
                 print("Error: Inbox cannot have sub-projects.")
                 return

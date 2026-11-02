@@ -220,7 +220,7 @@ def parse(text, ref_date=None, **kwargs):
 
     parent_id = None
     clear_parent = False
-    parent_match = re.search(r'(?:^|\s)parent:([a-zA-Z0-9\-]+|none|clear)(?:\s|$)', text, re.IGNORECASE)
+    parent_match = re.search(r'(?:^|\s)parent:([a-zA-Z0-9\-/#_@]+|none|clear)(?:\s|$)', text, re.IGNORECASE)
     if parent_match:
         val = parent_match.group(1).lower()
         if val in ['none', 'clear']:
@@ -239,7 +239,7 @@ def parse(text, ref_date=None, **kwargs):
 
     order_before = None
     order_after = None
-    order_rel_match = re.search(r'(?:^|\s)(before|after):([a-zA-Z0-9\-]+)(?:\s|$)', text, re.IGNORECASE)
+    order_rel_match = re.search(r'(?:^|\s)(before|after):([a-zA-Z0-9\-/#_@]+)(?:\s|$)', text, re.IGNORECASE)
     if order_rel_match:
         dir_ = order_rel_match.group(1).lower()
         if dir_ == 'before':
