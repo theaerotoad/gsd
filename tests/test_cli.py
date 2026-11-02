@@ -566,6 +566,7 @@ class TestCliCommands:
             "projects": [{"id": "p-123", "name": "work"}],
             "labels": []
         }
+        mock_client.query.return_value = [{"c": 5}]
         
         args = Namespace(command="proj", proj_cmd="rm", name="work")
         gsd.cmd_proj(args)
@@ -577,8 +578,8 @@ class TestCliCommands:
         
         # Verify the new descriptive messaging is printed
         captured = capsys.readouterr()
-        assert "Project deleted" in captured.out
-        assert "moved to the Inbox" in captured.out
+        assert "Project 'work' deleted" in captured.out
+        assert "5 tasks moved to the Inbox" in captured.out
 
     @patch('gsd.ApiClient')
     def test_cmd_label_add_and_rm(self, MockClient, mock_cache):

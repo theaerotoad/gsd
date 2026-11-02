@@ -665,6 +665,15 @@ def cmd_proj(args, parser=None):
             print(f"Error: Project '{args.name}' not found.")
             return
             
+        affected_subprojs = len([p for p in projects if p.get('parent_id') == proj_id])
+        affected_tasks = 0
+        try:
+            res = client.query(f"SELECT COUNT(*) as c FROM items WHERE project_id = '{proj_id}' AND IFNULL(is_deleted, 0) = 0 AND IFNULL(is_archived, 0) = 0")
+            if res and isinstance(res, list) and len(res) > 0 and isinstance(res[0], dict) and 'c' in res[0]:
+                affected_tasks = res[0]['c']
+        except Exception:
+            pass
+
         cmd = {
             "type": "project_delete",
             "uuid": str(uuid.uuid4()),
@@ -673,7 +682,17 @@ def cmd_proj(args, parser=None):
         try:
             client.sync_commands([cmd])
             if os.path.exists(Config.CACHE_FILE): os.remove(Config.CACHE_FILE)
-            print(f"Project deleted. Its tasks and sub-projects have been moved to the Inbox.")
+            
+            details = []
+            if affected_tasks > 0:
+                details.append(f"{affected_tasks} task{'s' if affected_tasks != 1 else ''}")
+            if affected_subprojs > 0:
+                details.append(f"{affected_subprojs} sub-project{'s' if affected_subprojs != 1 else ''}")
+                
+            if details:
+                print(f"Project '{args.name}' deleted. {' and '.join(details)} moved to the Inbox.")
+            else:
+                print(f"Project '{args.name}' deleted.")
         except Exception as e:
             print(f"Error deleting project: {e}")
 
@@ -819,6 +838,14 @@ def cmd_label(args, parser=None):
             print(f"Error: Label '@{name}' not found.")
             return
             
+        affected_tasks = 0
+        try:
+            res = client.query(f"SELECT COUNT(DISTINCT item_id) as c FROM item_labels il JOIN items i ON il.item_id = i.id WHERE il.label_id = '{l_id}' AND IFNULL(i.is_deleted, 0) = 0 AND IFNULL(i.is_archived, 0) = 0")
+            if res and isinstance(res, list) and len(res) > 0 and isinstance(res[0], dict) and 'c' in res[0]:
+                affected_tasks = res[0]['c']
+        except Exception:
+            pass
+
         cmd = {
             "type": "label_delete",
             "uuid": str(uuid.uuid4()),
@@ -827,7 +854,11 @@ def cmd_label(args, parser=None):
         try:
             client.sync_commands([cmd])
             if os.path.exists(Config.CACHE_FILE): os.remove(Config.CACHE_FILE)
-            print(f"Label '@{name}' deleted. It will be removed from all tasks.")
+            
+            if affected_tasks > 0:
+                print(f"Label '@{name}' deleted. Removed from {affected_tasks} task{'s' if affected_tasks != 1 else ''}.")
+            else:
+                print(f"Label '@{name}' deleted.")
         except Exception as e:
             print(f"Error deleting label: {e}")
 
