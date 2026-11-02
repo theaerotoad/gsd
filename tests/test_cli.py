@@ -64,6 +64,38 @@ class TestApiClient:
         assert "created_at" in payload["commands"][0]
         assert "uuid" in payload["commands"][0]
 
+    @patch('cli.api_client.ApiClient.fetch_metadata')
+    def test_api_get_cached_metadata_expiration(self, mock_fetch, mock_cache):
+        import time
+        import json
+        client = ApiClient()
+        
+        # Scenario 1: Cache file doesn't exist
+        client.get_cached_metadata()
+        mock_fetch.assert_called_once()
+        mock_fetch.reset_mock()
+        
+        # Create a dummy cache file
+        with open(mock_cache, 'w') as f:
+            json.dump({"projects": [], "labels": []}, f)
+            
+        # Scenario 2: Fresh cache file
+        res = client.get_cached_metadata()
+        mock_fetch.assert_not_called()
+        assert "projects" in res
+        
+        # Scenario 3: Stale cache file (older than 10 mins)
+        old_time = time.time() - 605
+        os.utime(mock_cache, (old_time, old_time))
+        client.get_cached_metadata()
+        mock_fetch.assert_called_once()
+        mock_fetch.reset_mock()
+        
+        # Scenario 4: Force refresh manually triggered
+        os.utime(mock_cache, (time.time(), time.time()))  # Make fresh again
+        client.get_cached_metadata(force_refresh=True)
+        mock_fetch.assert_called_once()
+
 
 class TestQueryCompiler:
     def test_compile_basic_filter(self):
