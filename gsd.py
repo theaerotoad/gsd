@@ -1245,11 +1245,18 @@ def cmd_ls(args, parser=None):
             depth = proj_depths.get(pid, 0)
             name = proj_names.get(pid, "Unknown")
             
-            header_prefix = "    " * (depth - 1) + "  ↳ " if depth > 0 else ""
-            print(f"{header_prefix}#{name}")
+            if depth > 0:
+                p_obj = next((p for p in all_projects if p['id'] == pid), None)
+                if p_obj and p_obj.get('parent_id'):
+                    parent_name = proj_names.get(p_obj['parent_id'], "Unknown")
+                    print(f"#{name} (sub of #{parent_name})")
+                else:
+                    print(f"#{name}")
+            else:
+                print(f"#{name}")
             
             for root in grouped.get(pid, []):
-                render_node(root, depth=depth, hide_project=True)
+                render_node(root, depth=0, hide_project=True)
         
     print(f"\nShowing {len(results)} tasks matching '{filter_str}'.")
 

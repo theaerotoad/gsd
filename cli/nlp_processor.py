@@ -193,7 +193,7 @@ def parse(text, ref_date=None, **kwargs):
         text = text.strip()
 
     project_name = None
-    proj_match = re.search(r'(?:^|\s)#(\w[\w/-]*)', text)
+    proj_match = re.search(r'(?:^|\s)\+?#(\w[\w/-]*)', text)
     if proj_match:
         project_name = proj_match.group(1)
         text = text[:proj_match.start()] + ' ' + text[proj_match.end():]
