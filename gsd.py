@@ -1150,13 +1150,18 @@ def cmd_ls(args, parser=None):
                     elif delta == -1: rel = "Yesterday"
                     elif -7 < delta < 0: rel = target_date.strftime('%a')
                     else: rel = target_date_str
-                    due = f"Done {rel}"
+                    due = f"done:{rel}"
                     
                     if node.get('due_date') and node.get('completed_at'):
                         due_date = datetime.strptime(node['due_date'][:10], '%Y-%m-%d').date()
                         due_diff = (due_date - target_date).days
-                        if due_diff < 0: due += f" ({due_diff})"
-                        elif due_diff > 0: due += f" (+{due_diff})"
+                        if due_diff < 0:
+                            abs_diff = abs(due_diff)
+                            day_str = "day" if abs_diff == 1 else "days"
+                            due += f" ({abs_diff} {day_str} after due)"
+                        elif due_diff > 0:
+                            day_str = "day" if due_diff == 1 else "days"
+                            due += f" ({due_diff} {day_str} before due)"
                 else:
                     if delta == 0: rel = "Today"
                     elif delta == 1: rel = "Tomorrow"
@@ -1168,13 +1173,16 @@ def cmd_ls(args, parser=None):
                 due = target_date_str if is_checked else f"due:{target_date_str}"
                 
         rrule_text = format_rrule(node.get('rrule')) if not is_checked and node.get('rrule') else ""
+        if rrule_text:
+            rrule_text = f"recurs {rrule_text.lower()}"
+            
         proj = f"#{node['project_name']}" if node.get('project_name') and not hide_project else ""
         lbls = " ".join([f"@{l}" for l in node['label_names'].split(',')]) if node.get('label_names') else ""
         
         prefix = "    " * depth
         checkbox = "[x]" if is_checked else "[ ]"
         
-        parts = [f"{prefix}- {checkbox} {short_id}", pri, node['content'], rrule_text, proj, lbls, due]
+        parts = [f"{prefix}- {checkbox} {short_id}", pri, node['content'], proj, lbls, due, rrule_text]
         print(" ".join(filter(None, parts)))
         
         for child in node['children']:

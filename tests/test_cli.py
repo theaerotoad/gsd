@@ -187,10 +187,10 @@ class TestCliCommands:
         assert "(Today)" in captured.out
         assert "@urgent @store" in captured.out
         # In grouped mode, the inline #Groceries should be hidden
-        assert "Every 2w" in captured.out
-        assert "- [ ] uuid1234 p1 Buy milk Every 2w @urgent @store" in captured.out
+        assert "recurs every 2w" in captured.out
+        assert "- [ ] uuid1234 p1 Buy milk @urgent @store" in captured.out
         assert "- [x] uuid8765" in captured.out
-        assert "Done Today" in captured.out
+        assert "done:Today" in captured.out
         assert "Showing 2 tasks matching 'active'" in captured.out
         
         # Test flat mode
