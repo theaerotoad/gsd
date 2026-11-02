@@ -99,3 +99,21 @@ def test_mcp_execute_sync_commands(mock_post):
     assert cmd['type'] == 'item_add'
     assert 'uuid' in cmd
     assert 'created_at' in cmd
+
+
+@patch('mcp_server.subprocess.run')
+def test_mcp_execute_gsd_cli(mock_run):
+    mock_run.return_value.stdout = "Added task: Test (ID: 12345678)"
+    mock_run.return_value.stderr = ""
+    
+    res = mcp_server.execute_gsd_cli('alice', ['add', 'Test task', '#work'])
+    assert "Added task: Test" in res
+    
+    # verify environment was set
+    called_env = mock_run.call_args[1]['env']
+    assert called_env['GSD_USER'] == 'alice'
+    
+    # verify command was constructed correctly
+    called_cmd = mock_run.call_args[0][0]
+    assert called_cmd[-3:] == ['add', 'Test task', '#work']
+    assert 'gsd.py' in called_cmd[1]

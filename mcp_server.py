@@ -4,6 +4,7 @@ import json
 import requests
 import uuid
 import argparse
+import subprocess
 from datetime import datetime, timezone
 from mcp.server.mcpserver import MCPServer
 
@@ -142,6 +143,38 @@ def execute_gsd_sync_commands(username: str, commands: list) -> str:
         if e.response is not None:
             error_msg += f" | Response: {e.response.text}"
         return f"Failed to execute sync commands against the primary server: {error_msg}"
+
+
+@mcp.tool()
+def execute_gsd_cli(username: str, command_args: list) -> str:
+    """
+    Execute a GTD/GSD CLI command directly as if typed in the terminal.
+    Requires 'username' to authorize and isolate the changes.
+    'command_args' is a list of strings representing the CLI arguments.
+    Example: ['add', 'Fix bug', '#work', '@urgent', 'p1', 'due', 'tomorrow']
+    Example: ['ls', 'active & #work']
+    Example: ['mod', 'abcd1234', '+@calls', 'p2']
+    """
+    try:
+        env = os.environ.copy()
+        env['GSD_USER'] = username
+        env['GSD_URL'] = CONFIG['SERVER_URL']
+        
+        script_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'gsd.py')
+        
+        cmd = [sys.executable, script_path] + command_args
+        result = subprocess.run(cmd, env=env, capture_output=True, text=True)
+        
+        output = result.stdout
+        if result.stderr:
+            output += "\n" + result.stderr
+            
+        if not output.strip():
+            return "Command executed successfully (no output)."
+            
+        return output.strip()
+    except Exception as e:
+        return f"Error executing CLI: {e}"
 
 
 if __name__ == "__main__":
