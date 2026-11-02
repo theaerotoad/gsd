@@ -148,12 +148,11 @@ def execute_gsd_sync_commands(username: str, commands: list) -> str:
 @mcp.tool()
 def execute_gsd_cli(command_args: list, username: str = None) -> str:
     """
-    Execute a GTD/GSD CLI command directly as if typed in the terminal.
+    Execute GTD/GSD CLI command(s) directly as if typed in the terminal.
     'username' is optional if the server is already configured with a default user via environment variables.
-    'command_args' is a list of strings representing the CLI arguments.
-    Example: ['add', 'Fix bug', '#work', '@urgent', 'p1', 'due', 'tomorrow']
-    Example: ['ls', 'active & #work']
-    Example: ['mod', 'abcd1234', '+@calls', 'p2']
+    'command_args' can be a single command (list of strings) OR a batch of commands (list of lists of strings).
+    Single Example: ['add', 'Fix bug', '#work', '@urgent', 'p1', 'due', 'tomorrow']
+    Batch Example: [['proj', 'mod', 'OldProj', 'NewProj'], ['mod', 'abcd1234', '+@calls'], ['ls']]
     """
     try:
         env = os.environ.copy()
@@ -163,17 +162,35 @@ def execute_gsd_cli(command_args: list, username: str = None) -> str:
         
         script_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'gsd.py')
         
-        cmd = [sys.executable, script_path] + command_args
-        result = subprocess.run(cmd, env=env, capture_output=True, text=True)
-        
-        output = result.stdout
-        if result.stderr:
-            output += "\n" + result.stderr
+        if not command_args:
+            return "No commands provided."
             
-        if not output.strip():
-            return "Command executed successfully (no output)."
+        # Normalize to list of commands
+        if isinstance(command_args[0], str):
+            commands = [command_args]
+        elif isinstance(command_args[0], list):
+            commands = command_args
+        else:
+            return "Invalid command format. Must be a list of strings or list of lists."
             
-        return output.strip()
+        output_log = []
+        for i, cmd_args in enumerate(commands):
+            cmd = [sys.executable, script_path] + cmd_args
+            result = subprocess.run(cmd, env=env, capture_output=True, text=True)
+            
+            output = result.stdout.strip()
+            if result.stderr:
+                output += "\n" + result.stderr.strip()
+                
+            if not output:
+                output = "Command executed successfully (no output)."
+                
+            if len(commands) > 1:
+                cmd_str = " ".join(cmd_args)
+                output_log.append(f"--- Command [{i+1}/{len(commands)}]: {cmd_str} ---")
+            output_log.append(output)
+            
+        return "\n\n".join(output_log)
     except Exception as e:
         return f"Error executing CLI: {e}"
 

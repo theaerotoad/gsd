@@ -117,3 +117,21 @@ def test_mcp_execute_gsd_cli(mock_run):
     called_cmd = mock_run.call_args[0][0]
     assert called_cmd[-3:] == ['add', 'Test task', '#work']
     assert 'gsd.py' in called_cmd[1]
+
+@patch('mcp_server.subprocess.run')
+def test_mcp_execute_gsd_cli_batch(mock_run):
+    mock_run.return_value.stdout = "Success"
+    mock_run.return_value.stderr = ""
+    
+    batch = [
+        ['proj', 'add', 'NewProject'],
+        ['add', 'Task 1', '#NewProject'],
+        ['ls']
+    ]
+    res = mcp_server.execute_gsd_cli(batch, username='bob')
+    
+    assert mock_run.call_count == 3
+    assert "--- Command [1/3]: proj add NewProject ---" in res
+    assert "--- Command [2/3]: add Task 1 #NewProject ---" in res
+    assert "--- Command [3/3]: ls ---" in res
+    assert res.count("Success") == 3
