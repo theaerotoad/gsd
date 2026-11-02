@@ -485,7 +485,7 @@ class TestCliCommands:
         assert cmds[1]["args"]["priority"] == 1
 
     @patch('gsd.ApiClient')
-    def test_cmd_proj_add_and_rm(self, MockClient, mock_cache):
+    def test_cmd_proj_add_and_rm(self, MockClient, mock_cache, capsys):
         mock_client = MockClient.return_value
         mock_client.login.return_value = "user-123"
         mock_client.get_cached_metadata.return_value = {
@@ -502,6 +502,10 @@ class TestCliCommands:
         assert cmds[0]["args"]["name"] == "subwork"
         assert cmds[0]["args"]["parent_id"] == "p-123"
         
+        captured = capsys.readouterr()
+        assert "Project 'subwork' created." in captured.out
+        assert "Parent [#work]" in captured.out
+        
         args = Namespace(command="proj", proj_cmd="rm", name="work")
         gsd.cmd_proj(args)
         
@@ -511,7 +515,7 @@ class TestCliCommands:
         assert cmds[0]["args"]["id"] == "p-123"
 
     @patch('gsd.ApiClient')
-    def test_cmd_proj_mod_order_and_nesting(self, MockClient, mock_cache):
+    def test_cmd_proj_mod_order_and_nesting(self, MockClient, mock_cache, capsys):
         mock_client = MockClient.return_value
         mock_client.login.return_value = "user-123"
         
@@ -535,6 +539,10 @@ class TestCliCommands:
         assert cmds[0]["args"]["id"] == "p-789"
         assert cmds[0]["args"]["parent_id"] == "p-123"
         assert cmds[0]["args"]["child_order"] == 0
+        
+        captured = capsys.readouterr()
+        assert "Parent [#None -> #work]" in captured.out
+        assert "Order [2 -> 0]" in captured.out
 
     @patch('gsd.ApiClient')
     def test_cmd_proj_rm_inbox_blocked(self, MockClient, mock_cache, capsys):
@@ -598,7 +606,7 @@ class TestCliCommands:
         assert cmds[0]["args"]["id"] == "l-123"
 
     @patch('gsd.ApiClient')
-    def test_cmd_label_mod_order_and_rename(self, MockClient, mock_cache):
+    def test_cmd_label_mod_order_and_rename(self, MockClient, mock_cache, capsys):
         mock_client = MockClient.return_value
         mock_client.login.return_value = "user-123"
         
@@ -625,6 +633,10 @@ class TestCliCommands:
         
         l123_update = next(c for c in cmds if c["args"]["id"] == "l-123")
         assert l123_update["args"]["item_order"] == 1
+        
+        captured = capsys.readouterr()
+        assert "Name [calls -> phonecalls]" in captured.out
+        assert "Order [1 -> 0]" in captured.out
 
     @patch('gsd.ApiClient')
     def test_cmd_edit(self, MockClient):

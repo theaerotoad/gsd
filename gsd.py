@@ -646,7 +646,12 @@ def cmd_proj(args, parser=None):
         try:
             client.sync_commands([cmd])
             if os.path.exists(Config.CACHE_FILE): os.remove(Config.CACHE_FILE)
-            print(f"Project '{name}' created.")
+            details = []
+            if parent_id:
+                parent_name = next((p['name'] for p in projects if p['id'] == parent_id), parent_id[:8])
+                details.append(f"Parent [#{parent_name}]")
+            details_str = f"\n  -> {' | '.join(details)}" if details else ""
+            print(f"Project '{name}' created.{details_str}")
         except Exception as e:
             print(f"Error creating project: {e}")
 
@@ -752,7 +757,20 @@ def cmd_proj(args, parser=None):
             try:
                 client.sync_commands(commands)
                 if os.path.exists(Config.CACHE_FILE): os.remove(Config.CACHE_FILE)
-                print(f"Project updated.")
+                diffs = []
+                if 'name' in update_args:
+                    diffs.append(f"Name [{target_obj['name']} -> {update_args['name']}]")
+                if 'parent_id' in update_args:
+                    old_p = next((p['name'] for p in projects if p['id'] == target_obj.get('parent_id')), 'None') if target_obj.get('parent_id') else 'None'
+                    new_p = next((p['name'] for p in projects if p['id'] == update_args['parent_id']), 'None') if update_args.get('parent_id') else 'None'
+                    diffs.append(f"Parent [#{old_p} -> #{new_p}]")
+                if 'child_order' in update_args:
+                    diffs.append(f"Order [{target_obj.get('child_order', 0)} -> {update_args['child_order']}]")
+                    
+                if diffs:
+                    print(f"Project '#{target_obj['name']}' updated: {', '.join(diffs)}")
+                else:
+                    print(f"Project updated.")
             except Exception as e:
                 print(f"Error updating project: {e}")
         else:
@@ -820,6 +838,8 @@ def cmd_label(args, parser=None):
             print(f"Error: Label '@{name}' not found.")
             return
 
+        target_obj = next((l for l in labels if l['id'] == l_id), None)
+
         text = " ".join(args.text).strip()
         if not text:
             print("\nError: Modifications text is required.\n")
@@ -879,7 +899,16 @@ def cmd_label(args, parser=None):
             try:
                 client.sync_commands(commands)
                 if os.path.exists(Config.CACHE_FILE): os.remove(Config.CACHE_FILE)
-                print(f"Label updated.")
+                diffs = []
+                if 'name' in update_args:
+                    diffs.append(f"Name [{target_obj['name']} -> {update_args['name']}]")
+                if 'item_order' in update_args:
+                    diffs.append(f"Order [{target_obj.get('item_order', 0)} -> {update_args['item_order']}]")
+                
+                if diffs and target_obj:
+                    print(f"Label '@{target_obj['name']}' updated: {', '.join(diffs)}")
+                else:
+                    print(f"Label updated.")
             except Exception as e:
                 print(f"Error updating label: {e}")
         else:
