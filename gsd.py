@@ -1188,6 +1188,15 @@ def cmd_ls(args, parser=None):
         for child in node['children']:
             render_node(child, depth + 1, hide_project)
 
+    now = datetime.now().astimezone()
+    time_str = now.strftime("%I:%M:%S %p %Z")
+    if time_str.startswith('0'):
+        time_str = time_str[1:]
+    header = f"As of {now.strftime('%a %b')} {now.day:2} ({now.strftime('%Y-%m-%d')}) {time_str}; Showing {len(results)} tasks"
+    if filter_str:
+        header += f" matching '{filter_str}'"
+    print(header + "\n")
+
     # Render results as GFM checklists (Grouped by Project by default)
     if getattr(args, 'flat', False):
         for root in roots:
@@ -1257,8 +1266,6 @@ def cmd_ls(args, parser=None):
             
             for root in grouped.get(pid, []):
                 render_node(root, depth=0, hide_project=True)
-        
-    print(f"\nShowing {len(results)} tasks matching '{filter_str}'.")
 
 def main():
     parser = GSDParser(prog="gsd", description="GSD Command Line Interface")

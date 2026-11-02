@@ -193,6 +193,7 @@ class TestCliCommands:
         assert "- [ ] uuid1234 p1 Buy milk @urgent @store" in captured.out
         assert "- [x] uuid8765" in captured.out
         assert "done:Today" in captured.out
+        assert "As of " in captured.out
         assert "Showing 2 tasks matching 'active'" in captured.out
         
         # Test flat mode
