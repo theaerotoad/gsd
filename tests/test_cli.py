@@ -515,6 +515,33 @@ class TestCliCommands:
         assert cmds[0]["args"]["id"] == "p-123"
 
     @patch('gsd.ApiClient')
+    def test_cmd_proj_add_with_modifiers(self, MockClient, mock_cache):
+        mock_client = MockClient.return_value
+        mock_client.login.return_value = "user-123"
+        mock_client.get_cached_metadata.return_value = {
+            "projects": [
+                {"id": "p-123", "name": "work", "parent_id": None, "child_order": 0},
+                {"id": "p-456", "name": "personal", "parent_id": None, "child_order": 1}
+            ],
+            "labels": []
+        }
+        
+        args = Namespace(command="proj", proj_cmd="add", name=["SubWork", "parent:work", "top"], parent=None)
+        gsd.cmd_proj(args)
+        
+        cmds = mock_client.sync_commands.call_args[0][0]
+        assert len(cmds) == 2
+        
+        add_cmd = next(c for c in cmds if c["type"] == "project_add")
+        assert add_cmd["args"]["name"] == "SubWork"
+        assert add_cmd["args"]["parent_id"] == "p-123"
+        assert add_cmd["args"]["child_order"] == 0
+        
+        update_cmd = next(c for c in cmds if c["type"] == "project_update")
+        assert update_cmd["args"]["id"] == add_cmd["args"]["id"]
+        assert update_cmd["args"]["child_order"] == 0
+
+    @patch('gsd.ApiClient')
     def test_cmd_proj_mod_order_and_nesting(self, MockClient, mock_cache, capsys):
         mock_client = MockClient.return_value
         mock_client.login.return_value = "user-123"
@@ -605,6 +632,35 @@ class TestCliCommands:
         assert len(cmds) == 1
         assert cmds[0]["type"] == "label_delete"
         assert cmds[0]["args"]["id"] == "l-123"
+
+    @patch('gsd.ApiClient')
+    def test_cmd_label_add_with_modifiers(self, MockClient, mock_cache):
+        mock_client = MockClient.return_value
+        mock_client.login.return_value = "user-123"
+        mock_client.get_cached_metadata.return_value = {
+            "projects": [],
+            "labels": [
+                {"id": "l-123", "name": "errands", "item_order": 0},
+                {"id": "l-456", "name": "calls", "item_order": 1}
+            ]
+        }
+        
+        args = Namespace(command="label", label_cmd="add", name=["urgent", "top"])
+        gsd.cmd_label(args)
+        
+        cmds = mock_client.sync_commands.call_args[0][0]
+        # 1 add + 1 update for urgent + 2 updates for errands and calls shifting down
+        assert len(cmds) == 4
+        
+        add_cmd = next(c for c in cmds if c["type"] == "label_add")
+        assert add_cmd["args"]["name"] == "urgent"
+        assert add_cmd["args"]["item_order"] == 0
+        
+        urgent_update = next(c for c in cmds if c["type"] == "label_update" and c["args"]["id"] == add_cmd["args"]["id"])
+        assert urgent_update["args"]["item_order"] == 0
+        
+        errands_update = next(c for c in cmds if c["type"] == "label_update" and c["args"]["id"] == "l-123")
+        assert errands_update["args"]["item_order"] == 1
 
     @patch('gsd.ApiClient')
     def test_cmd_label_mod_order_and_rename(self, MockClient, mock_cache, capsys):
