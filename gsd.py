@@ -123,7 +123,7 @@ def get_label_id(client, label_name, commands=None):
         })
     return l_id
 
-def cmd_add(args):
+def cmd_add(args, parser=None):
     client = ApiClient()
     try:
         user_id = client.login()
@@ -133,7 +133,8 @@ def cmd_add(args):
 
     text = " ".join(args.text).strip() if isinstance(args.text, list) else str(args.text or "").strip()
     if not text:
-        print("Error: Task description is required.")
+        print("\nError: Task description is required.\n")
+        if parser: parser.print_help()
         return
 
     parsed = parse(text)
@@ -250,7 +251,7 @@ def cmd_add(args):
     except Exception as e:
         print(f"Error adding task: {e}")
 
-def cmd_do(args):
+def cmd_do(args, parser=None):
     client = ApiClient()
     user_id = client.login()
     full_id = resolve_short_id(client, args.id, user_id)
@@ -263,7 +264,7 @@ def cmd_do(args):
     }])
     print(f"Task completed: {args.id}")
 
-def cmd_undo(args):
+def cmd_undo(args, parser=None):
     client = ApiClient()
     user_id = client.login()
     full_id = resolve_short_id(client, args.id, user_id)
@@ -276,7 +277,7 @@ def cmd_undo(args):
     }])
     print(f"Task uncompleted: {args.id}")
 
-def cmd_mod(args):
+def cmd_mod(args, parser=None):
     client = ApiClient()
     try:
         user_id = client.login()
@@ -289,14 +290,16 @@ def cmd_mod(args):
     # Isolate comma-separated IDs from the rest of the text
     m = re.match(r'^([a-zA-Z0-9\-]+(?:\s*,\s*[a-zA-Z0-9\-]+)*)(?:\s+(.*))?$', raw_str)
     if not m:
-        print("Error: Could not parse IDs and modification text. Format: gsd mod id1, id2 +@label p1")
+        print("\nError: Could not parse IDs and modification text. Format: gsd mod id1, id2 +@label p1\n")
+        if parser: parser.print_help()
         return
         
     ids_str = m.group(1)
     mod_text = m.group(2) or ""
     
     if not mod_text.strip():
-        print("Error: Modifications text is required.")
+        print("\nError: Modifications text is required.\n")
+        if parser: parser.print_help()
         return
         
     short_ids = [s.strip() for s in ids_str.split(',')]
@@ -474,7 +477,7 @@ def cmd_mod(args):
     else:
         print("No modifications detected.")
 
-def cmd_edit(args):
+def cmd_edit(args, parser=None):
     client = ApiClient()
     try:
         user_id = client.login()
@@ -484,7 +487,8 @@ def cmd_edit(args):
         
     text = " ".join(args.text).strip() if isinstance(args.text, list) else str(args.text or "").strip()
     if not text:
-        print("Error: New title is required.")
+        print("\nError: New title is required.\n")
+        if parser: parser.print_help()
         return
         
     full_id = resolve_short_id(client, args.id, user_id)
@@ -498,7 +502,7 @@ def cmd_edit(args):
     print(f"Task {args.id} renamed to: '{text}'")
 
 
-def cmd_rm(args):
+def cmd_rm(args, parser=None):
     client = ApiClient()
     user_id = client.login()
     full_id = resolve_short_id(client, args.id, user_id)
@@ -512,7 +516,7 @@ def cmd_rm(args):
     print(f"Task deleted: {args.id}")
 
 
-def cmd_proj(args):
+def cmd_proj(args, parser=None):
     client = ApiClient()
     try:
         user_id = client.login()
@@ -607,6 +611,10 @@ def cmd_proj(args):
             return
 
         text = " ".join(args.text).strip()
+        if not text:
+            print("\nError: Modifications text is required.\n")
+            if parser: parser.print_help()
+            return
         parsed = parse(text)
         commands = []
         update_args = {"id": target}
@@ -681,7 +689,7 @@ def cmd_proj(args):
         else:
             print("No modifications detected.")
 
-def cmd_label(args):
+def cmd_label(args, parser=None):
     client = ApiClient()
     try:
         user_id = client.login()
@@ -744,6 +752,10 @@ def cmd_label(args):
             return
 
         text = " ".join(args.text).strip()
+        if not text:
+            print("\nError: Modifications text is required.\n")
+            if parser: parser.print_help()
+            return
         parsed = parse(text)
         commands = []
         update_args = {"id": l_id}
@@ -805,7 +817,7 @@ def cmd_label(args):
             print("No modifications detected.")
 
 
-def cmd_ls(args):
+def cmd_ls(args, parser=None):
     """
     Evaluates filter text through the query compiler and displays 
     tasks in a highly compact, terminal-friendly format.
@@ -897,11 +909,11 @@ def main():
     subparsers = parser.add_subparsers(dest="command", required=True)
     
     # The 'ls' command
-    ls_parser = subparsers.add_parser("ls", help="List tasks matching a filter")
-    ls_parser.add_argument("filter", nargs="?", default="active", help="Natural language query filter (e.g. '#work & due:today')")
+    ls_parser = subparsers.add_parser("ls", help="List tasks matching a filter", epilog="Examples: gsd ls '#work & due:today' | gsd ls 'context:errands'")
+    ls_parser.add_argument("filter", nargs="?", default="active", help="Natural language query filter")
     
     # The 'add' command
-    add_parser = subparsers.add_parser("add", help="Add a new task using natural language")
+    add_parser = subparsers.add_parser("add", help="Add a new task using natural language", epilog="Syntax: gsd add <description> [#project] [@label] [p1-p4] [due:<date>] [recurrence]")
     add_parser.add_argument("text", nargs=argparse.REMAINDER, help="Task description (e.g. 'Buy milk #groceries p2 due tomorrow')")
     
     # The 'do' command
@@ -917,12 +929,12 @@ def main():
     rm_parser.add_argument("id", help="Task ID (short UUID)")
     
     # The 'mod' command
-    mod_parser = subparsers.add_parser("mod", help="Modify attributes on one or more tasks")
+    mod_parser = subparsers.add_parser("mod", help="Modify attributes on one or more tasks", epilog="Syntax: gsd mod <id1,id2> [+@add_label] [-@rm_label] [p1-p4] [due:<date>] [parent:<id>] [top|bottom|before:<id>|after:<id>]")
     mod_parser.add_argument("id", help="Task ID(s) (comma-separated short UUIDs)")
     mod_parser.add_argument("text", nargs=argparse.REMAINDER, help="Modifications (e.g. '+@urgent -@calls p1 due tomorrow')")
     
     # The 'edit' command
-    edit_parser = subparsers.add_parser("edit", help="Edit the text/title of a task")
+    edit_parser = subparsers.add_parser("edit", help="Edit the text/title of a task", epilog="Syntax: gsd edit <id> <new title>")
     edit_parser.add_argument("id", help="Task ID (short UUID)")
     edit_parser.add_argument("text", nargs=argparse.REMAINDER, help="The new task title")
     
@@ -932,14 +944,14 @@ def main():
     
     proj_ls = proj_subparsers.add_parser("ls", help="List all projects in a tree")
     
-    proj_add = proj_subparsers.add_parser("add", help="Add a new project")
+    proj_add = proj_subparsers.add_parser("add", help="Add a new project", epilog="Syntax: gsd proj add <name> [--parent <parent_name>]")
     proj_add.add_argument("name", help="Project name (e.g. #NewProject)")
     proj_add.add_argument("--parent", help="Parent project name (e.g. #Work)")
     
     proj_rm = proj_subparsers.add_parser("rm", help="Delete a project")
     proj_rm.add_argument("name", help="Project name")
     
-    proj_mod = proj_subparsers.add_parser("mod", help="Modify a project")
+    proj_mod = proj_subparsers.add_parser("mod", help="Modify a project", epilog="Syntax: gsd proj mod <name> [new_name] [parent:<name>] [top|bottom|before:<name>|after:<name>]")
     proj_mod.add_argument("name", help="Target project name")
     proj_mod.add_argument("text", nargs=argparse.REMAINDER, help="Modifications (e.g. 'NewName parent:#Work top')")
 
@@ -949,36 +961,36 @@ def main():
     
     label_ls = label_subparsers.add_parser("ls", help="List all labels")
     
-    label_add = label_subparsers.add_parser("add", help="Add a new label")
+    label_add = label_subparsers.add_parser("add", help="Add a new label", epilog="Syntax: gsd label add <name>")
     label_add.add_argument("name", help="Label name (e.g. @urgent)")
     
     label_rm = label_subparsers.add_parser("rm", help="Delete a label")
     label_rm.add_argument("name", help="Label name")
     
-    label_mod = label_subparsers.add_parser("mod", help="Modify a label")
+    label_mod = label_subparsers.add_parser("mod", help="Modify a label", epilog="Syntax: gsd label mod <name> [new_name] [top|bottom|before:<name>|after:<name>]")
     label_mod.add_argument("name", help="Target label name")
     label_mod.add_argument("text", nargs=argparse.REMAINDER, help="Modifications (e.g. 'newname top')")
 
     args = parser.parse_args()
     
     if args.command == "ls":
-        cmd_ls(args)
+        cmd_ls(args, subparsers.choices["ls"])
     elif args.command == "add":
-        cmd_add(args)
+        cmd_add(args, subparsers.choices["add"])
     elif args.command == "do":
-        cmd_do(args)
+        cmd_do(args, subparsers.choices["do"])
     elif args.command == "undo":
-        cmd_undo(args)
+        cmd_undo(args, subparsers.choices["undo"])
     elif args.command == "rm":
-        cmd_rm(args)
+        cmd_rm(args, subparsers.choices["rm"])
     elif args.command == "mod":
-        cmd_mod(args)
+        cmd_mod(args, subparsers.choices["mod"])
     elif args.command == "edit":
-        cmd_edit(args)
+        cmd_edit(args, subparsers.choices["edit"])
     elif args.command == "proj":
-        cmd_proj(args)
+        cmd_proj(args, proj_subparsers.choices[args.proj_cmd] if args.proj_cmd else subparsers.choices["proj"])
     elif args.command in ["label", "context"]:
-        cmd_label(args)
+        cmd_label(args, label_subparsers.choices[args.label_cmd] if args.label_cmd else subparsers.choices[args.command])
 
 if __name__ == "__main__":
     main()
