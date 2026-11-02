@@ -124,8 +124,22 @@ def init_db():
             cursor.execute("UPDATE items SET updated_at = created_at")
             conn.commit()
 
-        # Phase 5: Global Seeding (Only Inbox required)
-        cursor.execute("INSERT OR IGNORE INTO projects (id, name, color, is_deleted) VALUES (?, 'Inbox', 48, 0)", ('00000000-0000-0000-0000-000000000000',))
+        # Phase 5: Global Seeding (Ensures API queries work before user edits)
+        sys_projects = [
+            ('00000000-0000-0000-0000-000000000000', 'Inbox', 48),
+            ('00000000-0000-0000-0000-000000000001', 'Personal', 48),
+            ('00000000-0000-0000-0000-000000000002', 'Work', 49)
+        ]
+        for p_id, p_name, p_color in sys_projects:
+            cursor.execute("INSERT OR IGNORE INTO projects (id, name, color, is_deleted) VALUES (?, ?, ?, 0)", (p_id, p_name, p_color))
+
+        sys_labels = [
+            ('00000000-0000-0000-0000-000000000010', 'calls', 30),
+            ('00000000-0000-0000-0000-000000000011', 'errands', 31),
+            ('00000000-0000-0000-0000-000000000012', 'urgent', 32)
+        ]
+        for l_id, l_name, l_color in sys_labels:
+            cursor.execute("INSERT OR IGNORE INTO labels (id, name, color, is_deleted) VALUES (?, ?, ?, 0)", (l_id, l_name, l_color))
         conn.commit()
 
     except Exception as e:
