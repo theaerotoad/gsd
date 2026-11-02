@@ -1069,13 +1069,12 @@ def cmd_ls(args, parser=None):
     compiler = QueryCompiler()
     compiler.set_context(user_id)
     
-    # "active" evaluates to uncompleted tasks implicitly via query compiler
-    filter_str = args.filter or "active"
+    filter_str = args.filter if args.filter is not None else ""
     compiled = compiler.compile(filter_str)
     
     # We must formulate raw SQL with user isolation safely embedded
     base_sql = """
-        SELECT i.id, i.content, i.priority, i.due_date, p.name as project_name, i.parent_id,
+        SELECT i.id, i.content, i.priority, i.due_date, p.name as project_name, i.parent_id, i.checked,
                (SELECT GROUP_CONCAT(l.name) FROM item_labels il JOIN labels l ON il.label_id = l.id WHERE il.item_id = i.id AND IFNULL(l.is_deleted, 0) = 0) as label_names
         FROM items i 
         LEFT JOIN projects p ON i.project_id = p.id
@@ -1150,8 +1149,9 @@ def cmd_ls(args, parser=None):
         lbls = " ".join([f"@{l}" for l in node['label_names'].split(',')]) if node.get('label_names') else ""
         
         prefix = "    " * depth
+        checkbox = "[x]" if node.get('checked') else "[ ]"
         
-        parts = [f"{prefix}- [ ] {short_id}", pri, node['content'], proj, lbls, due]
+        parts = [f"{prefix}- {checkbox} {short_id}", pri, node['content'], proj, lbls, due]
         print(" ".join(filter(None, parts)))
         
         for child in node['children']:
@@ -1162,7 +1162,13 @@ def cmd_ls(args, parser=None):
         for root in roots:
             render_node(root)
     else:
-        grouped = {}
+        metadata = client.get_cached_metadata()
+        all_projects = [p for p in metadata.get('projects', []) if not p.get('is_deleted')]
+        
+        grouped = {"Inbox": []}
+        for p in all_projects:
+            grouped[p['name']] = []
+            
         for root in roots:
             pname = root.get('project_name') or "Inbox"
             grouped.setdefault(pname, []).append(root)
@@ -1171,7 +1177,7 @@ def cmd_ls(args, parser=None):
         
         for i, pname in enumerate(sorted_projects):
             if i > 0: print("")
-            print(f"**#{pname}**")
+            print(f"#{pname}")
             for root in grouped[pname]:
                 render_node(root, hide_project=True)
         
@@ -1183,7 +1189,7 @@ def main():
     
     # The 'ls' command
     ls_parser = subparsers.add_parser("ls", help="List tasks matching a filter", epilog="Examples: gsd ls '#work & due:today' | gsd ls 'context:errands'")
-    ls_parser.add_argument("filter", nargs="?", default="active", help="Natural language query filter")
+    ls_parser.add_argument("filter", nargs="?", default="", help="Natural language query filter")
     ls_parser.add_argument("--flat", action="store_true", help="Display tasks in a flat list without grouping by project")
     
     # The 'add' command

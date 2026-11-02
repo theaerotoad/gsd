@@ -138,6 +138,10 @@ class TestCliCommands:
     def test_cmd_ls(self, MockClient, capsys):
         mock_client = MockClient.return_value
         mock_client.login.return_value = "user-123"
+        mock_client.get_cached_metadata.return_value = {
+            "projects": [{"id": "proj1", "name": "Groceries"}],
+            "labels": []
+        }
         today_str = datetime.now().strftime('%Y-%m-%d')
         mock_client.query.return_value = [
             {
@@ -146,7 +150,8 @@ class TestCliCommands:
                 "priority": 1, 
                 "project_name": "Groceries", 
                 "due_date": f"{today_str}T12:00:00",
-                "label_names": "urgent,store"
+                "label_names": "urgent,store",
+                "checked": 0
             }
         ]
         
@@ -161,7 +166,7 @@ class TestCliCommands:
         
         captured = capsys.readouterr()
         # Verify markdown checklist, relative dates, and project grouping
-        assert "**#Groceries**" in captured.out
+        assert "#Groceries\n" in captured.out
         assert "- [ ] uuid1234" in captured.out
         assert "Buy milk" in captured.out
         assert "p1" in captured.out
@@ -176,7 +181,7 @@ class TestCliCommands:
         args_flat = Namespace(filter="active", command="ls", flat=True)
         gsd.cmd_ls(args_flat)
         captured_flat = capsys.readouterr()
-        assert "**#Groceries**" not in captured_flat.out
+        assert "#Groceries\n" not in captured_flat.out
         assert "#Groceries" in captured_flat.out
 
     @patch('gsd.ApiClient')
