@@ -683,6 +683,11 @@ def cmd_proj(args, parser=None):
             for i, sid in enumerate(sibling_ids):
                 if sid == proj_id:
                     cmd["args"]["child_order"] = i
+                    commands.append({
+                        "type": "project_update",
+                        "uuid": str(uuid.uuid4()),
+                        "args": {"id": proj_id, "child_order": i}
+                    })
                 else:
                     old_order = next((s.get('child_order', 0) for s in siblings if s['id'] == sid), None)
                     if old_order != i:
@@ -909,6 +914,11 @@ def cmd_label(args, parser=None):
             for i, sid in enumerate(sibling_ids):
                 if sid == l_id:
                     cmd["args"]["item_order"] = i
+                    commands.append({
+                        "type": "label_update",
+                        "uuid": str(uuid.uuid4()),
+                        "args": {"id": l_id, "item_order": i}
+                    })
                 else:
                     old_order = next((s.get('item_order', 0) for s in labels_sorted if s['id'] == sid), None)
                     if old_order != i:
