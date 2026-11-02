@@ -1074,7 +1074,7 @@ def cmd_ls(args, parser=None):
     
     # We must formulate raw SQL with user isolation safely embedded
     base_sql = """
-        SELECT i.id, i.content, i.priority, i.due_date, p.name as project_name, i.parent_id, i.checked,
+        SELECT i.id, i.content, i.priority, i.due_date, i.project_id, p.name as project_name, i.parent_id, i.checked,
                i.rrule, i.completed_at,
                (SELECT GROUP_CONCAT(l.name) FROM item_labels il JOIN labels l ON il.label_id = l.id WHERE il.item_id = i.id AND IFNULL(l.is_deleted, 0) = 0) as label_names
         FROM items i 
@@ -1196,25 +1196,60 @@ def cmd_ls(args, parser=None):
         metadata = client.get_cached_metadata()
         all_projects = [p for p in metadata.get('projects', []) if not p.get('is_deleted')]
         
-        grouped = {"Inbox": []}
-        for p in all_projects:
-            grouped[p['name']] = []
+        SYSTEM_INBOX_ID = '00000000-0000-0000-0000-000000000000'
+        proj_by_id = {p['id']: dict(p, children=[]) for p in all_projects if p['id'] != SYSTEM_INBOX_ID}
+        proj_roots = []
+        
+        for p in sorted(proj_by_id.values(), key=lambda x: x.get('child_order', 0)):
+            pid = p.get('parent_id')
+            if pid and pid in proj_by_id:
+                proj_by_id[pid]['children'].append(p)
+            else:
+                proj_roots.append(p)
+                
+        ordered_proj_ids = [SYSTEM_INBOX_ID]
+        proj_depths = {SYSTEM_INBOX_ID: 0}
+        proj_names = {SYSTEM_INBOX_ID: "Inbox"}
+        
+        def traverse_projs(node, depth=0):
+            ordered_proj_ids.append(node['id'])
+            proj_depths[node['id']] = depth
+            proj_names[node['id']] = node['name']
+            for child in node['children']:
+                traverse_projs(child, depth + 1)
+                
+        for r in proj_roots:
+            traverse_projs(r)
             
+        grouped = {pid: [] for pid in ordered_proj_ids}
+        
         for root in roots:
-            pname = root.get('project_name') or "Inbox"
-            grouped.setdefault(pname, []).append(root)
+            pid = root.get('project_id') or SYSTEM_INBOX_ID
+            if pid not in grouped:
+                grouped[pid] = []
+                if pid not in ordered_proj_ids:
+                    ordered_proj_ids.append(pid)
+            grouped[pid].append(root)
             
         show_empty = filter_str.strip() in ["", "active"]
-        if not show_empty:
-            grouped = {k: v for k, v in grouped.items() if v}
-            
-        sorted_projects = sorted(grouped.keys(), key=lambda x: ("", x) if x == "Inbox" else (x.lower(), x))
         
-        for i, pname in enumerate(sorted_projects):
-            if i > 0: print("")
-            print(f"#{pname}")
-            for root in grouped[pname]:
-                render_node(root, hide_project=True)
+        first = True
+        for pid in ordered_proj_ids:
+            if not show_empty and not grouped.get(pid):
+                continue
+                
+            if not first:
+                print("")
+            first = False
+            
+            depth = proj_depths.get(pid, 0)
+            name = proj_names.get(pid, "Unknown")
+            
+            header_prefix = "    " * (depth - 1) + "  ↳ " if depth > 0 else ""
+            print(f"{header_prefix}#{name}")
+            
+            for root in grouped.get(pid, []):
+                render_node(root, depth=depth, hide_project=True)
         
     print(f"\nShowing {len(results)} tasks matching '{filter_str}'.")
 
