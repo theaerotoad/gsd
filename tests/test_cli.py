@@ -138,13 +138,14 @@ class TestCliCommands:
     def test_cmd_ls(self, MockClient, capsys):
         mock_client = MockClient.return_value
         mock_client.login.return_value = "user-123"
+        today_str = datetime.now().strftime('%Y-%m-%d')
         mock_client.query.return_value = [
             {
                 "id": "uuid12345678", 
                 "content": "Buy milk", 
                 "priority": 1, 
                 "project_name": "Groceries", 
-                "due_date": "2026-11-02T12:00:00",
+                "due_date": f"{today_str}T12:00:00",
                 "label_names": "urgent,store"
             }
         ]
@@ -159,13 +160,15 @@ class TestCliCommands:
         assert "is_archived" in sql
         
         captured = capsys.readouterr()
-        # Verify 8-char truncation
-        assert "uuid1234" in captured.out
+        # Verify markdown checklist and relative dates
+        assert "- [ ] uuid1234" in captured.out
         assert "Buy milk" in captured.out
         assert "#Groceries" in captured.out
         assert "p1" in captured.out
-        assert "due:2026-11-02" in captured.out
+        assert f"due:{today_str}" in captured.out
+        assert "(Today)" in captured.out
         assert "@urgent @store" in captured.out
+        assert "Showing 1 tasks matching 'active'" in captured.out
 
     @patch('gsd.ApiClient')
     def test_cmd_add(self, MockClient, mock_cache):

@@ -4,6 +4,7 @@ import argparse
 import uuid
 import os
 import re
+from datetime import datetime
 from cli.api_client import ApiClient
 from cli.query_compiler import QueryCompiler
 from cli.nlp_processor import parse
@@ -895,22 +896,44 @@ def cmd_ls(args, parser=None):
     def render_node(node, depth=0):
         short_id = node['id'][:8]
         pri = f"p{node['priority']}" if node.get('priority') else ""
-        due = f"due:{node['due_date'][:10]}" if node.get('due_date') else ""
+
+        due = ""
+        if node.get('due_date'):
+            due_str = node['due_date'][:10]
+            try:
+                due_date_obj = datetime.strptime(due_str, '%Y-%m-%d').date()
+                today = datetime.now().date()
+                delta = (due_date_obj - today).days
+                if delta == 0:
+                    rel = "Today"
+                elif delta == 1:
+                    rel = "Tomorrow"
+                elif delta == -1:
+                    rel = "Yesterday"
+                elif delta > 1:
+                    rel = f"In {delta} days"
+                else:
+                    rel = f"{abs(delta)} days ago"
+                due = f"due:{due_str} ({rel})"
+            except Exception:
+                due = f"due:{due_str}"
+
         proj = f"#{node['project_name']}" if node.get('project_name') else ""
         lbls = " ".join([f"@{l}" for l in node['label_names'].split(',')]) if node.get('label_names') else ""
-        
-        prefix = "  " * depth
-        if depth > 0: prefix += "↳ "
-        
-        parts = [f"{prefix}{short_id}", pri, node['content'], proj, lbls, due]
+
+        prefix = "    " * depth
+
+        parts = [f"{prefix}- [ ] {short_id}", pri, node['content'], proj, lbls, due]
         print(" ".join(filter(None, parts)))
-        
+
         for child in node['children']:
             render_node(child, depth + 1)
 
-    # Render results (todo.txt inspired formatting with hierarchy)
-    for root in roots:
-        render_node(root)
+# Render results as GFM checklists
+for root in roots:
+    render_node(root)
+
+print(f"\nShowing {len(results)} tasks matching '{filter_str}'.")
 
 def main():
     parser = GSDParser(prog="gsd", description="GSD Command Line Interface")
