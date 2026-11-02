@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import sys
 import argparse
 import uuid
 import os
@@ -7,6 +8,12 @@ from cli.api_client import ApiClient
 from cli.query_compiler import QueryCompiler
 from cli.nlp_processor import parse
 from cli.config import Config
+
+class GSDParser(argparse.ArgumentParser):
+    def error(self, message):
+        print(f"\nError: {message}\n")
+        self.print_help()
+        sys.exit(2)
 
 def resolve_item(client, short_id, user_id):
     # Prevent SQL injection via short_id
@@ -905,7 +912,7 @@ def cmd_ls(args, parser=None):
         render_node(root)
 
 def main():
-    parser = argparse.ArgumentParser(prog="gsd", description="GSD Command Line Interface")
+    parser = GSDParser(prog="gsd", description="GSD Command Line Interface")
     subparsers = parser.add_subparsers(dest="command", required=True)
     
     # The 'ls' command
