@@ -171,7 +171,7 @@ class TestCliCommands:
         assert "Showing 1 tasks matching 'active'" in captured.out
 
     @patch('gsd.ApiClient')
-    def test_cmd_add(self, MockClient, mock_cache):
+    def test_cmd_add(self, MockClient, mock_cache, capsys):
         mock_client = MockClient.return_value
         mock_client.login.return_value = "user-123"
         mock_client.get_cached_metadata.return_value = {
@@ -194,6 +194,11 @@ class TestCliCommands:
         assert "lbl-uuid" in item_cmd["args"]["label_ids"]
         assert item_cmd["args"]["priority"] == 2
         assert "due_date" in item_cmd["args"]
+        
+        captured = capsys.readouterr()
+        assert "Priority [p2]" in captured.out
+        assert "Project [#work]" in captured.out
+        assert "Labels [@urgent]" in captured.out
 
     @patch('gsd.ApiClient')
     def test_cmd_add_default_inbox(self, MockClient, mock_cache):
@@ -422,7 +427,7 @@ class TestCliCommands:
         assert cmds[0]["type"] == "item_delete"
 
     @patch('gsd.ApiClient')
-    def test_cmd_mod_list_text(self, MockClient, mock_cache):
+    def test_cmd_mod_list_text(self, MockClient, mock_cache, capsys):
         # tests that nargs=argparse.REMAINDER list format is parsed properly
         mock_client = MockClient.return_value
         mock_client.login.return_value = "user-123"
@@ -450,6 +455,10 @@ class TestCliCommands:
         assert "lbl-errands" not in item_cmd["args"]["label_ids"]
         # content should NOT be in args because mod only changes attributes
         assert "content" not in item_cmd["args"]
+        
+        captured = capsys.readouterr()
+        assert "+@calls" in captured.out
+        assert "-@errands" in captured.out
 
     @patch('gsd.ApiClient')
     def test_cmd_mod_multiple_ids(self, MockClient, mock_cache):

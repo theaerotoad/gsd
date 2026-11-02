@@ -259,7 +259,24 @@ def cmd_add(args, parser=None):
         # Invalidate cache if we added projects/labels so the next run pulls the new ones
         if len(commands) > 1 and os.path.exists(Config.CACHE_FILE):
             os.remove(Config.CACHE_FILE)
-        print(f"Added task: {parsed['title']} (ID: {item_id[:8]})")
+            
+        details = []
+        if parsed.get('priority') is not None:
+            details.append(f"Priority [p{parsed['priority']}]")
+        if parsed.get('project_name'):
+            details.append(f"Project [#{parsed['project_name']}]")
+        if parsed.get('label_add'):
+            details.append(f"Labels [{' '.join(f'@{l}' for l in parsed['label_add'])}]")
+        if parsed.get('due_date'):
+            details.append(f"Due [{parsed['due_date'].strftime('%Y-%m-%d')}]")
+        if parent_id:
+            details.append(f"Parent [{parent_id[:8]}]")
+            
+        details_str = " | ".join(details)
+        if details_str:
+            print(f"Added task {item_id[:8]}: '{parsed['title']}'\n  -> {details_str}")
+        else:
+            print(f"Added task {item_id[:8]}: '{parsed['title']}'")
     except Exception as e:
         print(f"Error adding task: {e}")
 
@@ -382,6 +399,9 @@ def cmd_mod(args, parser=None):
     
     # Fetch latest metadata after any potential auto-refreshes in get_label_id/get_project_id
     metadata = client.get_cached_metadata()
+    label_id_to_name = {l['id']: l['name'] for l in metadata.get('labels', [])}
+    project_id_to_name = {p['id']: p['name'] for p in metadata.get('projects', [])}
+    diffs = []
     
     for item in items:
         update_args = shared_update_args.copy()
@@ -478,12 +498,52 @@ def cmd_mod(args, parser=None):
                 "args": update_args
             })
             
+            item_diff = []
+            if 'priority' in update_args and update_args['priority'] != item.get('priority'):
+                item_diff.append(f"Priority [{item.get('priority')} -> {update_args['priority']}]")
+                
+            if 'due_date' in update_args:
+                old_due = item.get('due_date')[:10] if item.get('due_date') else 'None'
+                new_due = update_args['due_date'][:10] if update_args.get('due_date') else 'None'
+                if old_due != new_due:
+                    item_diff.append(f"Due Date [{old_due} -> {new_due}]")
+                    
+            if 'project_id' in update_args and update_args['project_id'] != item.get('project_id'):
+                old_p = project_id_to_name.get(item.get('project_id'), 'Inbox')
+                new_p = project_id_to_name.get(update_args['project_id'], 'Inbox')
+                item_diff.append(f"Project [#{old_p} -> #{new_p}]")
+                
+            if 'parent_id' in update_args and update_args['parent_id'] != item.get('parent_id'):
+                old_parent = item.get('parent_id')[:8] if item.get('parent_id') else 'None'
+                new_parent = update_args['parent_id'][:8] if update_args.get('parent_id') else 'None'
+                item_diff.append(f"Parent [{old_parent} -> {new_parent}]")
+                
+            if labels_changed:
+                old_labels = item.get('current_labels')
+                old_set = set(old_labels.split(',')) if old_labels else set()
+                new_set = set(update_args['label_ids'])
+                
+                added_ids = new_set - old_set
+                removed_ids = old_set - new_set
+                
+                added_names = [f"+@{label_id_to_name.get(lid, lid[:8])}" for lid in added_ids]
+                removed_names = [f"-@{label_id_to_name.get(lid, lid[:8])}" for lid in removed_ids]
+                
+                if added_names or removed_names:
+                    item_diff.append(f"Labels [{' '.join(added_names + removed_names)}]")
+                    
+            if item_diff:
+                diffs.append(f"Task {item['id'][:8]} updated: {', '.join(item_diff)}")
+            
     if commands:
         try:
             client.sync_commands(commands)
             if any(c['type'] in ['project_add', 'label_add'] for c in commands) and os.path.exists(Config.CACHE_FILE):
                 os.remove(Config.CACHE_FILE)
-            print(f"Tasks updated: {', '.join(sid[:8] for sid in short_ids)}")
+            if diffs:
+                print("\n".join(diffs))
+            else:
+                print(f"Tasks updated: {', '.join(sid[:8] for sid in short_ids)}")
         except Exception as e:
             print(f"Error updating task: {e}")
     else:
