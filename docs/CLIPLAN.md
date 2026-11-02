@@ -10,9 +10,9 @@ Because the Web UI relies heavily on offline-first JavaScript for parsing Natura
 ## Core Architecture
 
 ### 1. State Management & Entity Resolution
-To map natural language like `#work` or `@urgent` to UUIDs, the CLI needs local state. 
-* **Storage**: `~/.gsd_cli/config.json` for server URL, username, and active `sync_token`.
-* **Caching**: `~/.gsd_cli/cache.json` to store a local mirror of the user's projects and labels, fetched via `/api/query`.
+To map natural language like `#work` or `@urgent` to UUIDs, the CLI needs local state. Instead of relying on a fixed configuration directory (like `~/.gsd_cli/`), it will be entirely driven by Environment Variables to allow seamless integration into other workflows (like the MCP client itself).
+* **Configuration**: `GSD_URL`, `GSD_USER`, and `GSD_TOKEN` will define the server endpoint, authentication, and current sync token.
+* **Caching**: `GSD_CACHE` will dictate where the CLI stores a local, temporary mirror of the user's projects and labels (fetched via `/api/query`). If unset, it can default to an ephemeral or standard temp location.
 
 ### 2. The Query Compiler (`cli/query_compiler.py`)
 A 1:1 Python port of `query-compiler.js`. 
@@ -36,10 +36,10 @@ Instead of porting the minified `smartdate.js` line-by-line, the Python CLI uses
 ### Phase 1: Foundation & API Client
 **Goal**: Establish the scaffolding, configuration, and network communication.
 1. Update `requirements.txt` to include CLI dependencies: `dateparser`, `python-dateutil`, `requests`, `click` or standard `argparse`.
-2. Create `cli/config.py`: Handles reading/writing to `~/.gsd_cli/config.json` and `cache.json`.
+2. Create `cli/config.py`: Handles parsing `GSD_URL`, `GSD_USER`, `GSD_TOKEN`, and `GSD_CACHE` from `os.environ`.
 3. Create `cli/api_client.py`:
-   - `login(username)`: Retrieves user UUID.
-   - `fetch_metadata()`: Runs raw SQL via `/api/query` to get all projects and labels, caching them locally.
+   - `login()`: Retrieves user UUID utilizing the env variables.
+   - `fetch_metadata()`: Runs raw SQL via `/api/query` to get all projects and labels, caching them locally based on `GSD_CACHE`.
    - `sync_commands(commands)`: Wraps the `/api/sync` payload generator, mimicking `execute_gsd_sync_commands` from the MCP server.
 
 ### Phase 2: The Query Compiler (Python Port)
