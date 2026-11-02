@@ -1121,7 +1121,7 @@ def cmd_ls(args, parser=None):
         else:
             roots.append(row)
             
-    def render_node(node, depth=0):
+    def render_node(node, depth=0, hide_project=False):
         short_id = node['id'][:8]
         pri = f"p{node['priority']}" if node.get('priority') else ""
         
@@ -1146,7 +1146,7 @@ def cmd_ls(args, parser=None):
             except Exception:
                 due = f"due:{due_str}"
                 
-        proj = f"#{node['project_name']}" if node.get('project_name') else ""
+        proj = f"#{node['project_name']}" if node.get('project_name') and not hide_project else ""
         lbls = " ".join([f"@{l}" for l in node['label_names'].split(',')]) if node.get('label_names') else ""
         
         prefix = "    " * depth
@@ -1155,11 +1155,25 @@ def cmd_ls(args, parser=None):
         print(" ".join(filter(None, parts)))
         
         for child in node['children']:
-            render_node(child, depth + 1)
+            render_node(child, depth + 1, hide_project)
 
-    # Render results as GFM checklists
-    for root in roots:
-        render_node(root)
+    # Render results as GFM checklists (Grouped by Project by default)
+    if getattr(args, 'flat', False):
+        for root in roots:
+            render_node(root)
+    else:
+        grouped = {}
+        for root in roots:
+            pname = root.get('project_name') or "Inbox"
+            grouped.setdefault(pname, []).append(root)
+            
+        sorted_projects = sorted(grouped.keys(), key=lambda x: ("", x) if x == "Inbox" else (x.lower(), x))
+        
+        for i, pname in enumerate(sorted_projects):
+            if i > 0: print("")
+            print(f"**#{pname}**")
+            for root in grouped[pname]:
+                render_node(root, hide_project=True)
         
     print(f"\nShowing {len(results)} tasks matching '{filter_str}'.")
 
@@ -1170,6 +1184,7 @@ def main():
     # The 'ls' command
     ls_parser = subparsers.add_parser("ls", help="List tasks matching a filter", epilog="Examples: gsd ls '#work & due:today' | gsd ls 'context:errands'")
     ls_parser.add_argument("filter", nargs="?", default="active", help="Natural language query filter")
+    ls_parser.add_argument("--flat", action="store_true", help="Display tasks in a flat list without grouping by project")
     
     # The 'add' command
     add_parser = subparsers.add_parser("add", help="Add a new task using natural language", epilog="Syntax: gsd add <description> [#project] [@label] [p1-p4] [due:<date>] [recurrence]")

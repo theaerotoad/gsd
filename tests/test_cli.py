@@ -150,7 +150,7 @@ class TestCliCommands:
             }
         ]
         
-        args = Namespace(filter="active", command="ls")
+        args = Namespace(filter="active", command="ls", flat=False)
         gsd.cmd_ls(args)
         
         # Verify the correct SQL was sent
@@ -160,15 +160,24 @@ class TestCliCommands:
         assert "is_archived" in sql
         
         captured = capsys.readouterr()
-        # Verify markdown checklist and relative dates
+        # Verify markdown checklist, relative dates, and project grouping
+        assert "**#Groceries**" in captured.out
         assert "- [ ] uuid1234" in captured.out
         assert "Buy milk" in captured.out
-        assert "#Groceries" in captured.out
         assert "p1" in captured.out
         assert f"due:{today_str}" in captured.out
         assert "(Today)" in captured.out
         assert "@urgent @store" in captured.out
+        # In grouped mode, the inline #Groceries should be hidden
+        assert "- [ ] uuid1234 p1 Buy milk @urgent @store" in captured.out
         assert "Showing 1 tasks matching 'active'" in captured.out
+        
+        # Test flat mode
+        args_flat = Namespace(filter="active", command="ls", flat=True)
+        gsd.cmd_ls(args_flat)
+        captured_flat = capsys.readouterr()
+        assert "**#Groceries**" not in captured_flat.out
+        assert "#Groceries" in captured_flat.out
 
     @patch('gsd.ApiClient')
     def test_cmd_add(self, MockClient, mock_cache, capsys):
