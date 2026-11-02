@@ -1075,6 +1075,7 @@ def cmd_ls(args, parser=None):
     # We must formulate raw SQL with user isolation safely embedded
     base_sql = """
         SELECT i.id, i.content, i.priority, i.due_date, p.name as project_name, i.parent_id, i.checked,
+               i.rrule, i.completed_at,
                (SELECT GROUP_CONCAT(l.name) FROM item_labels il JOIN labels l ON il.label_id = l.id WHERE il.item_id = i.id AND IFNULL(l.is_deleted, 0) = 0) as label_names
         FROM items i 
         LEFT JOIN projects p ON i.project_id = p.id
@@ -1120,38 +1121,60 @@ def cmd_ls(args, parser=None):
         else:
             roots.append(row)
             
+    def format_rrule(rrule_str):
+        if not rrule_str: return ""
+        params = dict(part.split('=', 1) for part in rrule_str.split(';') if '=' in part)
+        freq = params.get('FREQ')
+        interval = int(params.get('INTERVAL', 1))
+        if not freq: return "Recurring"
+        if interval == 1:
+            return {"DAILY": "Daily", "WEEKLY": "Weekly", "MONTHLY": "Monthly", "YEARLY": "Yearly"}.get(freq, "Recurring")
+        return {"DAILY": f"Every {interval}d", "WEEKLY": f"Every {interval}w", "MONTHLY": f"Every {interval}mo", "YEARLY": f"Every {interval}y"}.get(freq, "Recurring")
+
     def render_node(node, depth=0, hide_project=False):
         short_id = node['id'][:8]
         pri = f"p{node['priority']}" if node.get('priority') else ""
+        is_checked = bool(node.get('checked'))
         
         due = ""
-        if node.get('due_date'):
-            due_str = node['due_date'][:10]
+        target_str = node.get('completed_at') if is_checked and node.get('completed_at') else node.get('due_date')
+        if target_str:
+            target_date_str = target_str[:10]
             try:
-                due_date_obj = datetime.strptime(due_str, '%Y-%m-%d').date()
+                target_date = datetime.strptime(target_date_str, '%Y-%m-%d').date()
                 today = datetime.now().date()
-                delta = (due_date_obj - today).days
-                if delta == 0:
-                    rel = "Today"
-                elif delta == 1:
-                    rel = "Tomorrow"
-                elif delta == -1:
-                    rel = "Yesterday"
-                elif delta > 1:
-                    rel = f"In {delta} days"
-                else:
-                    rel = f"{abs(delta)} days ago"
-                due = f"due:{due_str} ({rel})"
-            except Exception:
-                due = f"due:{due_str}"
+                delta = (target_date - today).days
                 
+                if is_checked:
+                    if delta == 0: rel = "Today"
+                    elif delta == -1: rel = "Yesterday"
+                    elif -7 < delta < 0: rel = target_date.strftime('%a')
+                    else: rel = target_date_str
+                    due = f"Done {rel}"
+                    
+                    if node.get('due_date') and node.get('completed_at'):
+                        due_date = datetime.strptime(node['due_date'][:10], '%Y-%m-%d').date()
+                        due_diff = (due_date - target_date).days
+                        if due_diff < 0: due += f" ({due_diff})"
+                        elif due_diff > 0: due += f" (+{due_diff})"
+                else:
+                    if delta == 0: rel = "Today"
+                    elif delta == 1: rel = "Tomorrow"
+                    elif delta == -1: rel = "Yesterday"
+                    elif delta > 1: rel = f"In {delta} days"
+                    else: rel = f"{abs(delta)} days ago"
+                    due = f"due:{target_date_str} ({rel})"
+            except Exception:
+                due = target_date_str if is_checked else f"due:{target_date_str}"
+                
+        rrule_text = format_rrule(node.get('rrule')) if not is_checked and node.get('rrule') else ""
         proj = f"#{node['project_name']}" if node.get('project_name') and not hide_project else ""
         lbls = " ".join([f"@{l}" for l in node['label_names'].split(',')]) if node.get('label_names') else ""
         
         prefix = "    " * depth
-        checkbox = "[x]" if node.get('checked') else "[ ]"
+        checkbox = "[x]" if is_checked else "[ ]"
         
-        parts = [f"{prefix}- {checkbox} {short_id}", pri, node['content'], proj, lbls, due]
+        parts = [f"{prefix}- {checkbox} {short_id}", pri, node['content'], rrule_text, proj, lbls, due]
         print(" ".join(filter(None, parts)))
         
         for child in node['children']:
@@ -1172,6 +1195,10 @@ def cmd_ls(args, parser=None):
         for root in roots:
             pname = root.get('project_name') or "Inbox"
             grouped.setdefault(pname, []).append(root)
+            
+        show_empty = filter_str.strip() in ["", "active"]
+        if not show_empty:
+            grouped = {k: v for k, v in grouped.items() if v}
             
         sorted_projects = sorted(grouped.keys(), key=lambda x: ("", x) if x == "Inbox" else (x.lower(), x))
         

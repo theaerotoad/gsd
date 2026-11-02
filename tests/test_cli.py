@@ -150,8 +150,21 @@ class TestCliCommands:
                 "priority": 1, 
                 "project_name": "Groceries", 
                 "due_date": f"{today_str}T12:00:00",
+                "rrule": "FREQ=WEEKLY;INTERVAL=2",
+                "completed_at": None,
                 "label_names": "urgent,store",
                 "checked": 0
+            },
+            {
+                "id": "uuid87654321", 
+                "content": "Done task", 
+                "priority": 4, 
+                "project_name": "Groceries", 
+                "due_date": f"{today_str}T12:00:00",
+                "rrule": None,
+                "completed_at": f"{today_str}T12:00:00",
+                "label_names": None,
+                "checked": 1
             }
         ]
         
@@ -174,8 +187,11 @@ class TestCliCommands:
         assert "(Today)" in captured.out
         assert "@urgent @store" in captured.out
         # In grouped mode, the inline #Groceries should be hidden
-        assert "- [ ] uuid1234 p1 Buy milk @urgent @store" in captured.out
-        assert "Showing 1 tasks matching 'active'" in captured.out
+        assert "Every 2w" in captured.out
+        assert "- [ ] uuid1234 p1 Buy milk Every 2w @urgent @store" in captured.out
+        assert "- [x] uuid8765" in captured.out
+        assert "Done Today" in captured.out
+        assert "Showing 2 tasks matching 'active'" in captured.out
         
         # Test flat mode
         args_flat = Namespace(filter="active", command="ls", flat=True)
