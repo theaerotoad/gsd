@@ -623,7 +623,14 @@ def cmd_proj(args, parser=None):
             render_node(root)
             
     elif action == "add":
-        name = args.name.replace('#', '')
+        text = " ".join(args.name).strip() if isinstance(args.name, list) else str(args.name).strip()
+        if not text:
+            print("Error: Project name is required.")
+            return
+            
+        parsed = parse(text)
+        name = parsed['title'].replace('#', '')
+        
         if name.lower() == 'inbox':
             print("Error: Cannot create a project named 'Inbox'.")
             return
@@ -631,25 +638,69 @@ def cmd_proj(args, parser=None):
         parent_id = None
         if args.parent:
             parent_id = get_project_id(client, args.parent)
-            if parent_id == SYSTEM_INBOX_ID:
-                print("Error: Inbox cannot have sub-projects.")
-                return
-            if parent_id is False: return # Ambiguous
+        elif parsed.get('parent_id'):
+            raw_parent_str = text[text.lower().find("parent:")+7:].split()[0]
+            parent_id = get_project_id(client, raw_parent_str)
+            
+        if parent_id == SYSTEM_INBOX_ID:
+            print("Error: Inbox cannot have sub-projects.")
+            return
+        if parent_id is False: return # Ambiguous
             
         proj_id = str(uuid.uuid4())
         cmd = {
             "type": "project_add",
             "uuid": str(uuid.uuid4()),
-            "args": {"id": proj_id, "name": name, "parent_id": parent_id}
+            "args": {"id": proj_id, "name": name}
         }
+        if parent_id:
+            cmd["args"]["parent_id"] = parent_id
+            
+        commands = [cmd]
+        
+        # Sibling Reordering
+        if parsed.get('order_pos') or parsed.get('order_before') or parsed.get('order_after'):
+            tgt_parent = parent_id
+            siblings = [p for p in projects if p.get('parent_id') == tgt_parent]
+            siblings.sort(key=lambda x: x.get('child_order', 0))
+            sibling_ids = [s['id'] for s in siblings]
+            
+            insert_idx = len(sibling_ids)
+            
+            if parsed.get('order_pos') == 'top':
+                insert_idx = 0
+            elif parsed.get('order_pos') == 'bottom':
+                insert_idx = len(sibling_ids)
+            elif parsed.get('order_before') or parsed.get('order_after'):
+                rel_str = parsed.get('order_before') or parsed.get('order_after')
+                rel_id = get_project_id(client, rel_str)
+                if rel_id in sibling_ids:
+                    insert_idx = sibling_ids.index(rel_id)
+                    if parsed.get('order_after'): insert_idx += 1
+                    
+            sibling_ids.insert(insert_idx, proj_id)
+            
+            for i, sid in enumerate(sibling_ids):
+                if sid == proj_id:
+                    cmd["args"]["child_order"] = i
+                else:
+                    old_order = next((s.get('child_order', 0) for s in siblings if s['id'] == sid), None)
+                    if old_order != i:
+                        commands.append({
+                            "type": "project_update",
+                            "uuid": str(uuid.uuid4()),
+                            "args": {"id": sid, "child_order": i}
+                        })
         
         try:
-            client.sync_commands([cmd])
+            client.sync_commands(commands)
             if os.path.exists(Config.CACHE_FILE): os.remove(Config.CACHE_FILE)
             details = []
             if parent_id:
                 parent_name = next((p['name'] for p in projects if p['id'] == parent_id), parent_id[:8])
                 details.append(f"Parent [#{parent_name}]")
+            if 'child_order' in cmd["args"]:
+                details.append(f"Order [{cmd['args']['child_order']}]")
             details_str = f"\n  -> {' | '.join(details)}" if details else ""
             print(f"Project '{name}' created.{details_str}")
         except Exception as e:
@@ -812,7 +863,16 @@ def cmd_label(args, parser=None):
             print(f"@{l['name']}")
             
     elif action == "add":
-        name = args.name.replace('@', '')
+        text = " ".join(args.name).strip() if isinstance(args.name, list) else str(args.name).strip()
+        if not text:
+            print("Error: Label name is required.")
+            return
+            
+        parsed = parse(text)
+        name = parsed['title'].replace('@', '').strip()
+        if not name and parsed.get('label_add'):
+            name = parsed['label_add'][0].replace('@', '').strip()
+            
         l_id = get_label_id(client, name)
         if l_id:
             print(f"Error: Label '@{name}' already exists.")
@@ -824,10 +884,48 @@ def cmd_label(args, parser=None):
             "uuid": str(uuid.uuid4()),
             "args": {"id": l_id, "name": name}
         }
+        commands = [cmd]
+        
+        # Sibling Reordering
+        if parsed.get('order_pos') or parsed.get('order_before') or parsed.get('order_after'):
+            labels_sorted = sorted(labels, key=lambda x: x.get('item_order', 0))
+            sibling_ids = [s['id'] for s in labels_sorted]
+            
+            insert_idx = len(sibling_ids)
+            
+            if parsed.get('order_pos') == 'top':
+                insert_idx = 0
+            elif parsed.get('order_pos') == 'bottom':
+                insert_idx = len(sibling_ids)
+            elif parsed.get('order_before') or parsed.get('order_after'):
+                rel_str = (parsed.get('order_before') or parsed.get('order_after')).replace('@', '')
+                rel_id = get_label_id(client, rel_str)
+                if rel_id in sibling_ids:
+                    insert_idx = sibling_ids.index(rel_id)
+                    if parsed.get('order_after'): insert_idx += 1
+                    
+            sibling_ids.insert(insert_idx, l_id)
+            
+            for i, sid in enumerate(sibling_ids):
+                if sid == l_id:
+                    cmd["args"]["item_order"] = i
+                else:
+                    old_order = next((s.get('item_order', 0) for s in labels_sorted if s['id'] == sid), None)
+                    if old_order != i:
+                        commands.append({
+                            "type": "label_update",
+                            "uuid": str(uuid.uuid4()),
+                            "args": {"id": sid, "item_order": i}
+                        })
+        
         try:
-            client.sync_commands([cmd])
+            client.sync_commands(commands)
             if os.path.exists(Config.CACHE_FILE): os.remove(Config.CACHE_FILE)
-            print(f"Label '@{name}' created.")
+            details = []
+            if 'item_order' in cmd["args"]:
+                details.append(f"Order [{cmd['args']['item_order']}]")
+            details_str = f"\n  -> {' | '.join(details)}" if details else ""
+            print(f"Label '@{name}' created.{details_str}")
         except Exception as e:
             print(f"Error creating label: {e}")
 
@@ -1095,8 +1193,8 @@ def main():
     
     proj_ls = proj_subparsers.add_parser("ls", help="List all projects in a tree")
     
-    proj_add = proj_subparsers.add_parser("add", help="Add a new project", epilog="Syntax: gsd proj add <name> [--parent <parent_name>]")
-    proj_add.add_argument("name", help="Project name (e.g. #NewProject)")
+    proj_add = proj_subparsers.add_parser("add", help="Add a new project", epilog="Syntax: gsd proj add <name> [--parent <parent_name>] [top|bottom|before:<name>|after:<name>]")
+    proj_add.add_argument("name", nargs="+", help="Project name and modifiers (e.g. #NewProject parent:Work)")
     proj_add.add_argument("--parent", help="Parent project name (e.g. #Work)")
     
     proj_rm = proj_subparsers.add_parser("rm", help="Delete a project")
@@ -1112,8 +1210,8 @@ def main():
     
     label_ls = label_subparsers.add_parser("ls", help="List all labels")
     
-    label_add = label_subparsers.add_parser("add", help="Add a new label", epilog="Syntax: gsd label add <name>")
-    label_add.add_argument("name", help="Label name (e.g. @urgent)")
+    label_add = label_subparsers.add_parser("add", help="Add a new label", epilog="Syntax: gsd label add <name> [top|bottom|before:<name>|after:<name>]")
+    label_add.add_argument("name", nargs="+", help="Label name and modifiers (e.g. @urgent top)")
     
     label_rm = label_subparsers.add_parser("rm", help="Delete a label")
     label_rm.add_argument("name", help="Label name")
