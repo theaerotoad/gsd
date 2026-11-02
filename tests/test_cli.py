@@ -96,7 +96,6 @@ class TestApiClient:
         client.get_cached_metadata(force_refresh=True)
         mock_fetch.assert_called_once()
 
-
 class TestQueryCompiler:
     def test_compile_basic_filter(self):
         qc = QueryCompiler()
