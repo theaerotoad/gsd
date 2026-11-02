@@ -106,7 +106,7 @@ def test_mcp_execute_gsd_cli(mock_run):
     mock_run.return_value.stdout = "Added task: Test (ID: 12345678)"
     mock_run.return_value.stderr = ""
     
-    res = mcp_server.execute_gsd_cli('alice', ['add', 'Test task', '#work'])
+    res = mcp_server.execute_gsd_cli(['add', 'Test task', '#work'], username='alice')
     assert "Added task: Test" in res
     
     # verify environment was set

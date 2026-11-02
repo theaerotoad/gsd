@@ -146,10 +146,10 @@ def execute_gsd_sync_commands(username: str, commands: list) -> str:
 
 
 @mcp.tool()
-def execute_gsd_cli(username: str, command_args: list) -> str:
+def execute_gsd_cli(command_args: list, username: str = None) -> str:
     """
     Execute a GTD/GSD CLI command directly as if typed in the terminal.
-    Requires 'username' to authorize and isolate the changes.
+    'username' is optional if the server is already configured with a default user via environment variables.
     'command_args' is a list of strings representing the CLI arguments.
     Example: ['add', 'Fix bug', '#work', '@urgent', 'p1', 'due', 'tomorrow']
     Example: ['ls', 'active & #work']
@@ -157,7 +157,8 @@ def execute_gsd_cli(username: str, command_args: list) -> str:
     """
     try:
         env = os.environ.copy()
-        env['GSD_USER'] = username
+        if username:
+            env['GSD_USER'] = username
         env['GSD_URL'] = CONFIG['SERVER_URL']
         
         script_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'gsd.py')
