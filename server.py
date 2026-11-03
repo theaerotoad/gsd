@@ -642,16 +642,11 @@ def get_delta(conn, client_token, user_id):
     cursor.execute("SELECT project_id FROM collaborators WHERE user_id = ?", (user_id,))
     allowed_projects = set([r['project_id'] for r in cursor.fetchall()])
 
-    prune_date_threshold = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=7)).isoformat()
-
     if client_token == 0:
         # --- FULL SYNC ---
         # 1. Items
         cursor.execute("SELECT * FROM items WHERE is_deleted = 0 AND is_archived = 0")
         for item in cursor.fetchall():
-            # Prune old completed tasks
-            if item['checked'] == 1 and item['completed_at'] and item['completed_at'] < prune_date_threshold:
-                continue
             pid = item['project_id']
             # Access Check: Item in Shared Project OR Private Item owned by user
             if (pid and pid in allowed_projects) or (item['added_by_uid'] == user_id):
