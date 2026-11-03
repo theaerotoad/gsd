@@ -648,8 +648,8 @@ def get_delta(conn, client_token, user_id):
         cursor.execute("SELECT * FROM items WHERE is_deleted = 0 AND is_archived = 0")
         for item in cursor.fetchall():
             pid = item['project_id']
-            # Access Check: Item in Shared Project OR Private Item owned by user
-            if (pid and pid in allowed_projects) or (item['added_by_uid'] == user_id):
+            # Access Check: Item in Shared Project OR Private Item owned by user (resilient to legacy nulls)
+            if (pid and pid in allowed_projects) or item['added_by_uid'] == user_id or not item['added_by_uid']:
                 i_dict = dict(item)
                 cursor.execute("SELECT label_id FROM item_labels WHERE item_id = ?", (item['id'],))
                 i_dict['label_ids'] = [r['label_id'] for r in cursor.fetchall()]
@@ -711,7 +711,7 @@ def get_delta(conn, client_token, user_id):
                 item = cursor.fetchone()
                 if item:
                     pid = item['project_id']
-                    if (pid and pid in allowed_projects) or (item['added_by_uid'] == user_id):
+                    if (pid and pid in allowed_projects) or item['added_by_uid'] == user_id or not item['added_by_uid']:
                         i_dict = dict(item)
                         cursor.execute("SELECT label_id FROM item_labels WHERE item_id = ?", (row_id,))
                         i_dict['label_ids'] = [r['label_id'] for r in cursor.fetchall()]
@@ -763,7 +763,7 @@ def get_delta(conn, client_token, user_id):
     cursor.execute(f"""
         SELECT count(id) FROM items 
         WHERE is_deleted = 0 AND is_archived = 0 
-        AND (added_by_uid = ? {proj_clause})
+        AND (added_by_uid = ? OR IFNULL(added_by_uid, '') = '' {proj_clause})
     """, params)
     server_item_count = cursor.fetchone()[0]
 
