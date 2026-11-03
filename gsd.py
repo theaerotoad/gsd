@@ -587,6 +587,43 @@ def cmd_rm(args, parser=None):
     }])
     print(f"Task deleted: {args.id}")
 
+def cmd_archive(args, parser=None):
+    client = ApiClient()
+    try:
+        user_id = client.login()
+    except Exception as e:
+        print(f"Error authenticating: {e}")
+        return
+        
+    query = f"SELECT id FROM items WHERE checked = 1 AND IFNULL(is_deleted, 0) = 0 AND IFNULL(is_archived, 0) = 0 AND (added_by_uid = '{user_id}' OR project_id IN (SELECT project_id FROM collaborators WHERE user_id = '{user_id}'))"
+    try:
+        res = client.query(query)
+    except Exception as e:
+        print(f"Error querying backend: {e}")
+        return
+        
+    if isinstance(res, dict) and "error" in res:
+        print(f"API Error: {res['error']}")
+        return
+        
+    if not res:
+        print("No completed tasks found to archive.")
+        return
+        
+    commands = []
+    for row in res:
+        commands.append({
+            "type": "item_archive",
+            "uuid": str(uuid.uuid4()),
+            "args": {"id": row['id']}
+        })
+        
+    try:
+        client.sync_commands(commands)
+        print(f"Archived {len(commands)} completed tasks.")
+    except Exception as e:
+        print(f"Error archiving tasks: {e}")
+
 
 def cmd_proj(args, parser=None):
     client = ApiClient()
@@ -1346,6 +1383,9 @@ def main():
     rm_parser = subparsers.add_parser("rm", help="Delete a task")
     rm_parser.add_argument("id", help="Task ID (short UUID)")
     
+    # The 'archive' command
+    archive_parser = subparsers.add_parser("archive", help="Archive all completed tasks")
+    
     # The 'mod' command
     mod_parser = subparsers.add_parser("mod", help="Modify attributes on one or more tasks", epilog="Syntax: gsd mod <id1,id2> [+@add_label] [-@rm_label] [p1-p4] [due:<date>] [parent:<id>] [top|bottom|before:<id>|after:<id>]")
     mod_parser.add_argument("id", help="Task ID(s) (comma-separated short UUIDs)")
@@ -1401,6 +1441,8 @@ def main():
         cmd_undo(args, subparsers.choices["undo"])
     elif args.command == "rm":
         cmd_rm(args, subparsers.choices["rm"])
+    elif args.command == "archive":
+        cmd_archive(args, subparsers.choices["archive"])
     elif args.command == "mod":
         cmd_mod(args, subparsers.choices["mod"])
     elif args.command == "edit":

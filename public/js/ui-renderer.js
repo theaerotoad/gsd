@@ -73,17 +73,17 @@ class UIRenderer {
         headerRight.prepend(actionContainer);
     }
 
-    handleArchive() {
-        const tasks = Array.from(document.querySelectorAll('.task-row'))
-            .filter(row => row.querySelector('.bg-gtd-red')) // Checked state identifier
-            .map(row => row.dataset.id);
+    async handleArchive() {
+        const tasks = await dbLocal.query("SELECT id FROM items WHERE checked = 1 AND IFNULL(is_deleted, 0) = 0 AND IFNULL(is_archived, 0) = 0");
         
-        if(tasks.length === 0) return alert("No completed tasks visible.");
+        if(tasks.length === 0) return alert("No completed tasks found.");
         
         Managers.showConfirm(`Archive ${tasks.length} completed tasks?`, async () => {
-             for(const id of tasks) {
-                await syncEngine.queueCommand('item_archive', { id });
+             for(const t of tasks) {
+                await syncEngine.queueCommand('item_archive', { id: t.id }, { emit: false });
             }
+            syncEngine.dispatchEvent(new CustomEvent('database-updated'));
+            syncEngine.pushSync();
         });
     }
 
