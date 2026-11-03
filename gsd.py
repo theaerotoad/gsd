@@ -1089,6 +1089,8 @@ def cmd_ls(args, parser=None):
     
     if compiled['order_by']:
         final_sql += f" ORDER BY {compiled['order_by']}"
+    else:
+        final_sql += " ORDER BY COALESCE(i.child_order, 0) ASC, COALESCE(i.priority, 4) ASC, i.id ASC"
         
     # The server's `/api/query` raw SQL fallback does not accept bind parameters directly (as used in MCP).
     # We safely interpolate the generated bindings here before dispatch.
@@ -1185,7 +1187,7 @@ def cmd_ls(args, parser=None):
         parts = [f"{prefix}- {checkbox} {short_id}", pri, node['content'], proj, lbls, due, rrule_text]
         print(" ".join(filter(None, parts)))
         
-        for child in sorted(node['children'], key=lambda x: (x.get('child_order') or 0, x.get('priority') or 4)):
+        for child in node['children']:
             render_node(child, depth + 1, hide_project)
 
     now = datetime.now().astimezone()
@@ -1199,7 +1201,7 @@ def cmd_ls(args, parser=None):
 
     # Render results as GFM checklists (Grouped by Project by default)
     if getattr(args, 'flat', False):
-        for root in sorted(roots, key=lambda x: (x.get('child_order') or 0, x.get('priority') or 4)):
+        for root in roots:
             render_node(root)
     else:
         metadata = client.get_cached_metadata()
@@ -1264,7 +1266,7 @@ def cmd_ls(args, parser=None):
             else:
                 print(f"#{name}")
             
-            roots_to_render = sorted(grouped.get(pid, []), key=lambda x: (x.get('child_order') or 0, x.get('priority') or 4))
+            roots_to_render = grouped.get(pid, [])
             for root in roots_to_render:
                 render_node(root, depth=0, hide_project=True)
 

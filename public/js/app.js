@@ -835,7 +835,7 @@ const App = {
     _buildSql(whereClause, orderBy) {
         // Default sort: Order by manual order and priority. 
         // We removed 'i.checked ASC' so completed tasks don't jump to the bottom.
-        const sort = orderBy || `i.child_order ASC, i.priority ASC`;
+        const sort = orderBy || `COALESCE(i.child_order, 0) ASC, COALESCE(i.priority, 4) ASC, i.id ASC`;
         
         return `
             SELECT i.*, p.name as project_name, p.color as project_color, GROUP_CONCAT(l.id || ':::' || l.name || ':::' || COALESCE(l.color, 48)) as label_info

@@ -229,8 +229,9 @@ class UIRenderer {
     buildTree(tasks) {
         const map = {};
         const roots = [];
-        tasks.sort((a, b) => (a.child_order || 0) - (b.child_order || 0));
         
+        // Do not sort globally here to avoid destroying custom order or cross-parent interleaving.
+        // The DB already provides a sorted list.
         tasks.forEach(t => { map[t.id] = { ...t, children: [] }; });
         tasks.forEach(t => {
             if (t.parent_id && map[t.parent_id]) {
