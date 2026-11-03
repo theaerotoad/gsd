@@ -846,10 +846,6 @@ const App = {
             WHERE 
                 i.is_deleted = 0 
                 AND i.is_archived = 0
-                AND (
-                    i.checked = 0 
-                    OR (i.checked = 1 AND (i.completed_at IS NULL OR i.completed_at > datetime('now', '-1 day')))
-                )
                 AND ${whereClause}
             GROUP BY i.id 
             ORDER BY ${sort}
