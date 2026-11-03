@@ -1088,7 +1088,7 @@ def cmd_ls(args, parser=None):
     final_sql = f"{base_sql} WHERE {where_clause}"
     
     if compiled['order_by']:
-        final_sql += f" ORDER BY {compiled['order_by']}"
+        final_sql += f" ORDER BY {compiled['order_by']}, i.id ASC"
     else:
         final_sql += " ORDER BY COALESCE(i.child_order, 0) ASC, COALESCE(i.priority, 4) ASC, i.id ASC"
         
@@ -1187,7 +1187,7 @@ def cmd_ls(args, parser=None):
         parts = [f"{prefix}- {checkbox} {short_id}", pri, node['content'], proj, lbls, due, rrule_text]
         print(" ".join(filter(None, parts)))
         
-        for child in node['children']:
+        for child in sorted(node['children'], key=lambda x: (x.get('child_order') if x.get('child_order') is not None else 0, x.get('priority') if x.get('priority') is not None else 4, x.get('id', ''))):
             render_node(child, depth + 1, hide_project)
 
     now = datetime.now().astimezone()
@@ -1201,7 +1201,7 @@ def cmd_ls(args, parser=None):
 
     # Render results as GFM checklists (Grouped by Project by default)
     if getattr(args, 'flat', False):
-        for root in roots:
+        for root in sorted(roots, key=lambda x: (x.get('child_order') if x.get('child_order') is not None else 0, x.get('priority') if x.get('priority') is not None else 4, x.get('id', ''))):
             render_node(root)
     else:
         metadata = client.get_cached_metadata()
@@ -1266,7 +1266,7 @@ def cmd_ls(args, parser=None):
             else:
                 print(f"#{name}")
             
-            roots_to_render = grouped.get(pid, [])
+            roots_to_render = sorted(grouped.get(pid, []), key=lambda x: (x.get('child_order') if x.get('child_order') is not None else 0, x.get('priority') if x.get('priority') is not None else 4, x.get('id', '')))
             for root in roots_to_render:
                 render_node(root, depth=0, hide_project=True)
 
