@@ -208,7 +208,7 @@ def cmd_add(args, parser=None):
             proj_clause = f"project_id = '{proj_id}'" if proj_id else "project_id IS NULL"
             
             try:
-                siblings = client.query(f"SELECT id, child_order FROM items WHERE {p_clause} AND {proj_clause} AND IFNULL(is_deleted, 0) = 0 AND IFNULL(is_archived, 0) = 0 ORDER BY child_order ASC, priority ASC")
+                siblings = client.query(f"SELECT id, child_order FROM items WHERE {p_clause} AND {proj_clause} AND IFNULL(is_deleted, 0) = 0 AND IFNULL(is_archived, 0) = 0 ORDER BY child_order ASC, priority ASC, id ASC")
                 if isinstance(siblings, list):
                     sibling_ids = [s['id'] for s in siblings]
                     
@@ -439,7 +439,7 @@ def cmd_mod(args, parser=None):
                 proj_clause = f"project_id = '{tgt_proj}'" if tgt_proj else "project_id IS NULL"
                 
                 try:
-                    siblings = client.query(f"SELECT id, child_order FROM items WHERE {p_clause} AND {proj_clause} AND IFNULL(is_deleted, 0) = 0 AND IFNULL(is_archived, 0) = 0 ORDER BY child_order ASC, priority ASC")
+                    siblings = client.query(f"SELECT id, child_order FROM items WHERE {p_clause} AND {proj_clause} AND IFNULL(is_deleted, 0) = 0 AND IFNULL(is_archived, 0) = 0 ORDER BY child_order ASC, priority ASC, id ASC")
                     if isinstance(siblings, list):
                         sibling_ids = [s['id'] for s in siblings if s['id'] != item['id']]
                         
@@ -605,7 +605,7 @@ def cmd_proj(args, parser=None):
     if action == "ls":
         tasks_by_id = {p['id']: dict(p, children=[]) for p in projects if p['id'] != SYSTEM_INBOX_ID}
         roots = []
-        for p in sorted(tasks_by_id.values(), key=lambda x: x.get('child_order', 0)):
+        for p in sorted(tasks_by_id.values(), key=lambda x: (x.get('child_order') if x.get('child_order') is not None else 0, x.get('id', ''))):
             pid = p.get('parent_id')
             if pid and pid in tasks_by_id:
                 tasks_by_id[pid]['children'].append(p)
@@ -616,7 +616,7 @@ def cmd_proj(args, parser=None):
             prefix = "  " * depth
             if depth > 0: prefix += "↳ "
             print(f"{prefix}#{node['name']}")
-            for child in sorted(node['children'], key=lambda x: x.get('child_order', 0)):
+            for child in sorted(node['children'], key=lambda x: (x.get('child_order') if x.get('child_order') is not None else 0, x.get('id', ''))):
                 render_node(child, depth + 1)
 
         for root in roots:
@@ -662,7 +662,7 @@ def cmd_proj(args, parser=None):
         if parsed.get('order_pos') or parsed.get('order_before') or parsed.get('order_after'):
             tgt_parent = parent_id
             siblings = [p for p in projects if p.get('parent_id') == tgt_parent]
-            siblings.sort(key=lambda x: x.get('child_order', 0))
+            siblings.sort(key=lambda x: (x.get('child_order') if x.get('child_order') is not None else 0, x.get('id', '')))
             sibling_ids = [s['id'] for s in siblings]
             
             insert_idx = len(sibling_ids)
@@ -791,7 +791,7 @@ def cmd_proj(args, parser=None):
         if parsed.get('order_pos') or parsed.get('order_before') or parsed.get('order_after'):
             tgt_parent = update_args.get('parent_id', target_obj.get('parent_id') if target_obj else None)
             siblings = [p for p in projects if p.get('parent_id') == tgt_parent and p['id'] != target]
-            siblings.sort(key=lambda x: x.get('child_order', 0))
+            siblings.sort(key=lambda x: (x.get('child_order') if x.get('child_order') is not None else 0, x.get('id', '')))
             sibling_ids = [s['id'] for s in siblings]
             
             insert_idx = len(sibling_ids)
@@ -864,7 +864,7 @@ def cmd_label(args, parser=None):
     labels = [l for l in metadata.get('labels', []) if not l.get('is_deleted')]
 
     if action == "ls":
-        for l in sorted(labels, key=lambda x: x.get('item_order', 0)):
+        for l in sorted(labels, key=lambda x: (x.get('item_order') if x.get('item_order') is not None else 0, x.get('id', ''))):
             print(f"@{l['name']}")
             
     elif action == "add":
@@ -893,7 +893,7 @@ def cmd_label(args, parser=None):
         
         # Sibling Reordering
         if parsed.get('order_pos') or parsed.get('order_before') or parsed.get('order_after'):
-            labels_sorted = sorted(labels, key=lambda x: x.get('item_order', 0))
+            labels_sorted = sorted(labels, key=lambda x: (x.get('item_order') if x.get('item_order') is not None else 0, x.get('id', '')))
             sibling_ids = [s['id'] for s in labels_sorted]
             
             insert_idx = len(sibling_ids)
@@ -997,7 +997,7 @@ def cmd_label(args, parser=None):
             
         # Sibling Reordering
         if parsed.get('order_pos') or parsed.get('order_before') or parsed.get('order_after'):
-            labels_sorted = sorted(labels, key=lambda x: x.get('item_order', 0))
+            labels_sorted = sorted(labels, key=lambda x: (x.get('item_order') if x.get('item_order') is not None else 0, x.get('id', '')))
             sibling_ids = [s['id'] for s in labels_sorted if s['id'] != l_id]
             
             insert_idx = len(sibling_ids)
@@ -1211,7 +1211,7 @@ def cmd_ls(args, parser=None):
         proj_by_id = {p['id']: dict(p, children=[]) for p in all_projects if p['id'] != SYSTEM_INBOX_ID}
         proj_roots = []
         
-        for p in sorted(proj_by_id.values(), key=lambda x: x.get('child_order', 0)):
+        for p in sorted(proj_by_id.values(), key=lambda x: (x.get('child_order') if x.get('child_order') is not None else 0, x.get('id', ''))):
             pid = p.get('parent_id')
             if pid and pid in proj_by_id:
                 proj_by_id[pid]['children'].append(p)
