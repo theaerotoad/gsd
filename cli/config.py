@@ -1,4 +1,5 @@
 import os
+import hashlib
 
 class Config:
     """
@@ -11,4 +12,6 @@ class Config:
     TOKEN = os.environ.get("GSD_TOKEN", "")
     
     # Cache location for metadata (Projects & Labels)
-    CACHE_FILE = os.environ.get("GSD_CACHE", "/tmp/gsd_cache.json")
+    # Automatically isolated by URL and User to prevent cross-environment contamination
+    _env_hash = hashlib.md5(f"{URL}_{USER}".encode()).hexdigest()[:8]
+    CACHE_FILE = os.environ.get("GSD_CACHE", f"/tmp/gsd_cache_{_env_hash}.json")
