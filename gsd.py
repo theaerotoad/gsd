@@ -1075,7 +1075,7 @@ def cmd_ls(args, parser=None):
     # We must formulate raw SQL with user isolation safely embedded
     base_sql = """
         SELECT i.id, i.content, i.priority, i.due_date, i.project_id, p.name as project_name, i.parent_id, i.checked,
-               i.rrule, i.completed_at,
+               i.rrule, i.completed_at, i.child_order,
                (SELECT GROUP_CONCAT(l.name) FROM item_labels il JOIN labels l ON il.label_id = l.id WHERE il.item_id = i.id AND IFNULL(l.is_deleted, 0) = 0) as label_names
         FROM items i 
         LEFT JOIN projects p ON i.project_id = p.id
@@ -1185,7 +1185,7 @@ def cmd_ls(args, parser=None):
         parts = [f"{prefix}- {checkbox} {short_id}", pri, node['content'], proj, lbls, due, rrule_text]
         print(" ".join(filter(None, parts)))
         
-        for child in node['children']:
+        for child in sorted(node['children'], key=lambda x: (x.get('child_order') or 0, x.get('priority') or 4)):
             render_node(child, depth + 1, hide_project)
 
     now = datetime.now().astimezone()
@@ -1199,7 +1199,7 @@ def cmd_ls(args, parser=None):
 
     # Render results as GFM checklists (Grouped by Project by default)
     if getattr(args, 'flat', False):
-        for root in roots:
+        for root in sorted(roots, key=lambda x: (x.get('child_order') or 0, x.get('priority') or 4)):
             render_node(root)
     else:
         metadata = client.get_cached_metadata()
@@ -1264,7 +1264,8 @@ def cmd_ls(args, parser=None):
             else:
                 print(f"#{name}")
             
-            for root in grouped.get(pid, []):
+            roots_to_render = sorted(grouped.get(pid, []), key=lambda x: (x.get('child_order') or 0, x.get('priority') or 4))
+            for root in roots_to_render:
                 render_node(root, depth=0, hide_project=True)
 
 def main():
