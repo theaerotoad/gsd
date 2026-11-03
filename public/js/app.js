@@ -789,7 +789,7 @@ const App = {
         let orderByClause = null;
 
         if (f.type === 'inbox') {
-            whereClause = `(IFNULL(i.project_id, '') IN ('', ?, 'null', 'undefined', '0', '00000000-0000-0000-0000-000000000000'))`;
+            whereClause = `i.project_id = ?`;
             params.push(CONFIG.INBOX_PROJECT_ID);
         } else if (f.type === 'today') {
             const d = new Date();
