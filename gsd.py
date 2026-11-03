@@ -603,6 +603,33 @@ def cmd_proj(args, parser=None):
     projects = [p for p in metadata.get('projects', []) if not p.get('is_deleted')]
 
     if action == "ls":
+        query = f"SELECT project_id, checked, COUNT(*) as c FROM items WHERE IFNULL(is_deleted, 0) = 0 AND IFNULL(is_archived, 0) = 0 AND (added_by_uid = '{user_id}' OR project_id IN (SELECT project_id FROM collaborators WHERE user_id = '{user_id}')) GROUP BY project_id, checked"
+        try:
+            res = client.query(query)
+        except Exception:
+            res = []
+            
+        proj_counts = {}
+        if isinstance(res, list):
+            for row in res:
+                pid = row.get('project_id')
+                if not pid: continue
+                if pid not in proj_counts:
+                    proj_counts[pid] = {'total': 0, 'done': 0}
+                c = row.get('c', 0)
+                proj_counts[pid]['total'] += c
+                if row.get('checked'):
+                    proj_counts[pid]['done'] += c
+                    
+        def get_suffix(pid):
+            stats = proj_counts.get(pid, {'total': 0, 'done': 0})
+            total = stats['total']
+            done = stats['done']
+            task_word = "task" if total == 1 else "tasks"
+            if done > 0:
+                return f" ({total} {task_word}, {done} done)"
+            return f" ({total} {task_word})"
+
         tasks_by_id = {p['id']: dict(p, children=[]) for p in projects if p['id'] != SYSTEM_INBOX_ID}
         roots = []
         for p in sorted(tasks_by_id.values(), key=lambda x: (x.get('child_order') if x.get('child_order') is not None else 0, x.get('id', ''))):
@@ -615,7 +642,8 @@ def cmd_proj(args, parser=None):
         def render_node(node, depth=0):
             prefix = "  " * depth
             if depth > 0: prefix += "↳ "
-            print(f"{prefix}#{node['name']}")
+            suffix = get_suffix(node['id'])
+            print(f"{prefix}#{node['name']}{suffix}")
             for child in sorted(node['children'], key=lambda x: (x.get('child_order') if x.get('child_order') is not None else 0, x.get('id', ''))):
                 render_node(child, depth + 1)
 
@@ -864,8 +892,31 @@ def cmd_label(args, parser=None):
     labels = [l for l in metadata.get('labels', []) if not l.get('is_deleted')]
 
     if action == "ls":
+        query = f"SELECT il.label_id, i.checked, COUNT(DISTINCT i.id) as c FROM item_labels il JOIN items i ON il.item_id = i.id WHERE IFNULL(i.is_deleted, 0) = 0 AND IFNULL(i.is_archived, 0) = 0 AND (i.added_by_uid = '{user_id}' OR i.project_id IN (SELECT project_id FROM collaborators WHERE user_id = '{user_id}')) GROUP BY il.label_id, i.checked"
+        try:
+            res = client.query(query)
+        except Exception:
+            res = []
+            
+        label_counts = {}
+        if isinstance(res, list):
+            for row in res:
+                lid = row.get('label_id')
+                if not lid: continue
+                if lid not in label_counts:
+                    label_counts[lid] = {'total': 0, 'done': 0}
+                c = row.get('c', 0)
+                label_counts[lid]['total'] += c
+                if row.get('checked'):
+                    label_counts[lid]['done'] += c
+                    
         for l in sorted(labels, key=lambda x: (x.get('item_order') if x.get('item_order') is not None else 0, x.get('id', ''))):
-            print(f"@{l['name']}")
+            stats = label_counts.get(l['id'], {'total': 0, 'done': 0})
+            total = stats['total']
+            done = stats['done']
+            task_word = "task" if total == 1 else "tasks"
+            suffix = f" ({total} {task_word}, {done} done)" if done > 0 else f" ({total} {task_word})"
+            print(f"@{l['name']}{suffix}")
             
     elif action == "add":
         text = " ".join(args.name).strip() if isinstance(args.name, list) else str(args.name).strip()
