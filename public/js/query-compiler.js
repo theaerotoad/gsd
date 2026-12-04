@@ -22,7 +22,7 @@ class QueryCompiler {
         // Pre-processing
         query = query.replace(/no priority/gi, 'p4');
         query = query.replace(/\bAND\b/gi, '&').replace(/\bOR\b/gi, '|');
-        query = query.replace(/(^|\s)-(?=\S)/g, '$1!'); // Negative '-' to '!'
+        query = query.replace(/(^|\s)-(?!\d)(?=\S)/g, '$1!'); // Negative '-' to '!'
 
         // Extract Sort Directives
         // Regex looks for "asc:word" or "desc:word"
@@ -234,8 +234,7 @@ class QueryCompiler {
                     return `i.id IN (SELECT item_id FROM item_labels il JOIN labels l ON il.label_id = l.id WHERE l.name LIKE ? AND l.is_deleted=0)`;
 
                 case 'PRIORITY':
-                    const pMap = { 1: 4, 2: 3, 3: 2, 4: 1 };
-                    params.push(pMap[val]);
+                    params.push(val);
                     return `i.priority = ?`;
 
                 case 'KEY_VALUE':
@@ -309,8 +308,7 @@ class QueryCompiler {
             switch (key) {
                 case 'priority':
                     const pVal = parseInt(val.replace(/\D/g, ''));
-                    const pMap = { 1: 4, 2: 3, 3: 2, 4: 1 };
-                    params.push(pMap[pVal] || 4);
+                    params.push(pVal || 4);
                     return `i.priority = ?`;
                 case 'project':
                     params.push(wild(val));

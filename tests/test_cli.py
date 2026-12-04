@@ -105,8 +105,8 @@ class TestQueryCompiler:
         sql = res["sql"]
         assert "project_id IN" in sql
         assert "priority = ?" in sql
-        # p1 compiles to priority 4 in DB lookup logic
-        assert 4 in res["params"]
+        # p1 = priority 1 (storage convention)
+        assert 1 in res["params"]
         # The query compiler allows exact matches unless a wildcard (*) is specified
         assert "work" in res["params"]
 
@@ -744,3 +744,31 @@ class TestCliCommands:
         assert cmds[0]["type"] == "item_update"
         assert cmds[0]["args"]["id"] == "full-uuid-1234"
         assert cmds[0]["args"]["content"] == "New title here"
+
+    def test_ls_p1_only_p1(self, fake_cli, capsys):
+        gsd.cmd_add(Namespace(text=["Urgent task p1"]))
+        gsd.cmd_add(Namespace(text=["Low priority task p4"]))
+        capsys.readouterr()
+
+        gsd.cmd_ls(Namespace(filter="p1", flat=True))
+        out = capsys.readouterr().out
+
+        assert "Urgent task" in out
+        assert "Low priority task" not in out
+
+    def test_ls_question_mark(self, fake_cli, capsys):
+        gsd.cmd_add(Namespace(text=["Why? Because #P"]))
+        capsys.readouterr()
+
+        gsd.cmd_ls(Namespace(filter="Why? #P", flat=True))
+        out = capsys.readouterr().out
+
+        assert "Why? Because" in out
+
+    def test_ls_bad_date_exit_1(self, fake_cli, capsys):
+        with pytest.raises(SystemExit) as exc:
+            gsd.cmd_ls(Namespace(filter="due before: blorp", flat=True))
+
+        assert exc.value.code == 1
+        out = capsys.readouterr().out
+        assert "Could not understand date" in out

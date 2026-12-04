@@ -1,5 +1,12 @@
+import calendar
 import re
 from datetime import datetime, timedelta
+import dateparser
+
+
+class QueryError(ValueError):
+    pass
+
 
 class QueryCompiler:
     """
@@ -12,6 +19,9 @@ class QueryCompiler:
     def set_context(self, user_id):
         self.user_id = user_id
 
+    def _now(self):
+        return datetime.now()
+
     def compile(self, query):
         if not query or not query.strip():
             return {"sql": "1=1", "params": [], "order_by": None}
@@ -20,7 +30,7 @@ class QueryCompiler:
         query = re.sub(r'(?i)no priority', 'p4', query)
         query = re.sub(r'(?i)\bAND\b', '&', query)
         query = re.sub(r'(?i)\bOR\b', '|', query)
-        query = re.sub(r'(^|\s)-(?=\S)', r'\1!', query)
+        query = re.sub(r'(^|\s)-(?!\d)(?=\S)', r'\1!', query)
 
         # Extract Sort Directives
         sort_regex = re.compile(r'(?i)(asc|desc):([a-zA-Z]+)')
@@ -53,6 +63,8 @@ class QueryCompiler:
             res = self.generate_sql(ast)
             res["order_by"] = order_by
             return res
+        except QueryError:
+            raise
         except Exception as e:
             # Fallback text search on parse failure
             return {
@@ -199,8 +211,7 @@ class QueryCompiler:
                 return "i.id IN (SELECT item_id FROM item_labels il JOIN labels l ON il.label_id = l.id WHERE l.name LIKE ? AND l.is_deleted=0)"
                 
             if ttype == 'PRIORITY':
-                p_map = {1: 4, 2: 3, 3: 2, 4: 1}
-                params.append(p_map.get(val, 4))
+                params.append(val)
                 return "i.priority = ?"
                 
             if ttype == 'KEY_VALUE':
@@ -236,22 +247,64 @@ class QueryCompiler:
             return u
 
         def parse_date_internal(d_str, forward=True):
-            # Lightweight date parse for basic CLI filtering prior to NLP implementation
-            d_lower = d_str.lower().strip()
+            s = d_str.strip()
+            if not s:
+                raise QueryError(f"Could not understand date '{s}'")
+
+            now = self._now()
+
+            # 1. Relative offset: e.g. "1 week", "+7 days", "-7 days", "2 months"
+            rel_match = re.match(r'(?i)^([+-]?\d+)\s*(day|week|month|year)s?$', s)
+            if rel_match:
+                num = int(rel_match.group(1))
+                unit = rel_match.group(2).lower()
+                if unit == 'day':
+                    return (now + timedelta(days=num)).strftime('%Y-%m-%d')
+                if unit == 'week':
+                    return (now + timedelta(days=num * 7)).strftime('%Y-%m-%d')
+                if unit == 'month':
+                    total_months = (now.year * 12 + (now.month - 1)) + num
+                    year, month_zero = divmod(total_months, 12)
+                    month = month_zero + 1
+                    day = min(now.day, calendar.monthrange(year, month)[1])
+                    return f"{year:04d}-{month:02d}-{day:02d}"
+                if unit == 'year':
+                    year = now.year + num
+                    day = min(now.day, calendar.monthrange(year, now.month)[1])
+                    return f"{year:04d}-{now.month:02d}-{day:02d}"
+
+            # 2. Basic relative keywords
+            d_lower = s.lower()
             if d_lower == 'today': return self.get_date_str(0)
             if d_lower == 'tomorrow': return self.get_date_str(1)
             if d_lower == 'yesterday': return self.get_date_str(-1)
-            
-            match = re.search(r'\d{4}-\d{2}-\d{2}', d_str)
-            if match: return match.group(0)
-            
-            return self.get_date_str(0)
+
+            # 3. ISO YYYY-MM-DD
+            if re.match(r'^\d{4}-\d{2}-\d{2}$', s):
+                try:
+                    datetime.strptime(s, '%Y-%m-%d')
+                    return s
+                except ValueError:
+                    raise QueryError(f"Could not understand date '{s}'")
+
+            # 4. Natural language via dateparser
+            parsed = dateparser.parse(
+                s,
+                languages=['en'],
+                settings={'RELATIVE_BASE': now, 'PREFER_DATES_FROM': 'future'}
+            )
+            if parsed:
+                return parsed.strftime('%Y-%m-%d')
+
+            raise QueryError(f"Could not understand date '{s}'")
 
         def compile_key_value(key, val):
             if key == 'priority':
-                p_val = int(re.sub(r'\D', '', val) or 4)
-                p_map = {1: 4, 2: 3, 3: 2, 4: 1}
-                params.append(p_map.get(p_val, 4))
+                digits = re.sub(r'\D', '', val)
+                if not digits or int(digits) not in (1, 2, 3, 4):
+                    raise QueryError(f"Could not understand priority '{val}'")
+                p_val = int(digits)
+                params.append(p_val)
                 return "i.priority = ?"
             elif key == 'project':
                 params.append(wild(val))
@@ -306,5 +359,5 @@ class QueryCompiler:
         return {"sql": sql, "params": params}
 
     def get_date_str(self, offset_days=0):
-        d = datetime.now() + timedelta(days=offset_days)
+        d = self._now() + timedelta(days=offset_days)
         return d.strftime('%Y-%m-%d')

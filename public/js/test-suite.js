@@ -44,6 +44,9 @@ const QueryCompilerTests = {
         assert.isTrue(result1.sql.includes("due_date <"), "Should compile relative before operator");
         assert.isTrue(result1.params.length > 0 && typeof result1.params[0] === 'string', "Should output a formatted date param");
         assert.isTrue(result2.sql.includes("created_at >"), "Should compile relative after operator");
+    },
+    "p1 binds priority 1": () => {
+        assert.isTrue(QueryCompiler.compile("p1").params.includes(1), "p1 should bind 1");
     }
 };
 

@@ -6,9 +6,20 @@ import os
 import re
 from datetime import datetime
 from cli.api_client import ApiClient
-from cli.query_compiler import QueryCompiler
+from cli.query_compiler import QueryCompiler, QueryError
 from cli.nlp_processor import parse
 from cli.config import Config
+
+
+def _bind(sql, params):
+    parts = sql.split('?')
+    if len(parts) - 1 != len(params):
+        raise QueryError("internal: placeholder count mismatch")
+    out = [parts[0]]
+    for p, rest in zip(params, parts[1:]):
+        out.append("'" + p.replace("'", "''") + "'" if isinstance(p, str) else str(int(p)))
+        out.append(rest)
+    return ''.join(out)
 
 class GSDParser(argparse.ArgumentParser):
     def error(self, message):
@@ -1158,7 +1169,12 @@ def cmd_ls(args, parser=None):
     compiler.set_context(user_id)
     
     filter_str = args.filter if args.filter is not None else ""
-    compiled = compiler.compile(filter_str)
+    try:
+        compiled = compiler.compile(filter_str)
+        bound_where = _bind(compiled['sql'], compiled['params'])
+    except QueryError as e:
+        print(f"Error: {e}")
+        sys.exit(1)
     
     # We must formulate raw SQL with user isolation safely embedded
     base_sql = """
@@ -1169,9 +1185,8 @@ def cmd_ls(args, parser=None):
         LEFT JOIN projects p ON i.project_id = p.id
     """
     
-    where_clause = compiled['sql']
     # Enforce strict multi-user privacy isolation and hide deleted/archived items
-    where_clause = f"({where_clause}) AND IFNULL(i.is_deleted, 0) = 0 AND IFNULL(i.is_archived, 0) = 0 AND (i.added_by_uid = '{user_id}' OR i.project_id IN (SELECT project_id FROM collaborators WHERE user_id = '{user_id}'))"
+    where_clause = f"({bound_where}) AND IFNULL(i.is_deleted, 0) = 0 AND IFNULL(i.is_archived, 0) = 0 AND (i.added_by_uid = '{user_id}' OR i.project_id IN (SELECT project_id FROM collaborators WHERE user_id = '{user_id}'))"
     
     final_sql = f"{base_sql} WHERE {where_clause}"
     
@@ -1179,16 +1194,6 @@ def cmd_ls(args, parser=None):
         final_sql += f" ORDER BY {compiled['order_by']}, i.id ASC"
     else:
         final_sql += " ORDER BY COALESCE(i.child_order, 0) ASC, COALESCE(i.priority, 4) ASC, i.id ASC"
-        
-    # The server's `/api/query` raw SQL fallback does not accept bind parameters directly (as used in MCP).
-    # We safely interpolate the generated bindings here before dispatch.
-    for p in compiled['params']:
-        if isinstance(p, str):
-            # Basic escape for SQLite string literals
-            safe_p = p.replace("'", "''")
-            final_sql = final_sql.replace('?', f"'{safe_p}'", 1)
-        else:
-            final_sql = final_sql.replace('?', str(p), 1)
 
     try:
         results = client.query(final_sql)
