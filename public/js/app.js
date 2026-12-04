@@ -30,6 +30,13 @@ const App = {
         this.initTheme();
         this.bindTouchGestures(); 
         
+        // Register PWA service worker (best-effort; never block app start)
+        if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+            window.addEventListener('load', () => {
+                navigator.serviceWorker.register('sw.js').catch(err => console.warn('SW registration failed:', err));
+            });
+        }
+
         if (!this.checkAuth()) return;
         await this.startSystem();
     },
