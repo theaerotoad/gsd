@@ -936,4 +936,4 @@ document.addEventListener('DOMContentLoaded', () => App.init());
 
 // Build marker: check `window.appVersion` in the console to confirm which
 // copy of app.js the page actually loaded (diagnoses stale SW cache).
-window.appVersion = '2024-07-gsd-v8';
+window.appVersion = '2024-07-gsd-v9';

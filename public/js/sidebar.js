@@ -6,9 +6,18 @@ const Sidebar = {
     el: document.getElementById('sidebar-content'),
     dragState: null, // { srcId, srcType, srcEl }
     indicator: null,
+    touchState: null, // touch drag state (mirrors the task-list touch drag)
     
     init() {
         this.createDropIndicator();
+        this.touchState = {
+            timer: null,
+            isDragging: false,
+            ghost: null,
+            originRow: null,
+            startX: 0,
+            startY: 0
+        };
         
         if(window.app && window.app.sync) {
             window.app.sync.addEventListener('database-updated', () => this.render());
@@ -20,6 +29,15 @@ const Sidebar = {
         
         document.getElementById('nav-inbox').onclick = () => this.selectFilter('inbox');
         document.getElementById('nav-today').onclick = () => this.selectFilter('today');
+
+        // After a touch drag, the browser still fires a click for the lifted tap —
+        // swallow it so the row under the finger doesn't get selected.
+        document.addEventListener('click', (e) => {
+            if (this.touchState && Date.now() - (this.touchLastDragEnd || 0) < 500 && this.el && this.el.contains(e.target)) {
+                e.stopPropagation();
+                e.preventDefault();
+            }
+        }, true);
 
         // NEW: Listen for global filter changes to update sidebar highlighting
         window.addEventListener('filter-changed', (e) => {
@@ -256,6 +274,136 @@ const Sidebar = {
         el.addEventListener('dragover', (e) => this.handleDragOver(e, el, type));
         el.addEventListener('dragleave', () => this.clearFeedback());
         el.addEventListener('drop', (e) => this.handleDrop(e, el, type));
+
+        this.setupTouchDrag(el);
+    },
+
+    // --- TOUCH DRAG (mirrors the task-list touch drag; reuses handleDragOver/handleDrop) ---
+
+    setupTouchDrag(el) {
+        el.addEventListener('touchstart', (e) => {
+            if (e.target.closest('button')) return; // let edit buttons work
+            const t = e.touches[0];
+            this.touchState.startX = t.clientX;
+            this.touchState.startY = t.clientY;
+            this.touchState.originRow = el;
+            clearTimeout(this.touchState.timer);
+            // Long press starts a drag, same as the task list
+            this.touchState.timer = setTimeout(() => this.startTouchDrag(t.clientX, t.clientY, el), 400);
+        }, { passive: true });
+
+        el.addEventListener('touchmove', (e) => {
+            if (this.touchState.isDragging) {
+                e.preventDefault(); // stop page/scroll while dragging
+                this.updateTouchDrag(e);
+            } else if (Math.abs(e.touches[0].clientY - this.touchState.startY) > 10 ||
+                       Math.abs(e.touches[0].clientX - this.touchState.startX) > 10) {
+                clearTimeout(this.touchState.timer); // real scroll/swipe, cancel pending drag
+            }
+        }, { passive: false });
+
+        el.addEventListener('touchend', (e) => {
+            clearTimeout(this.touchState.timer);
+            if (this.touchState.isDragging) {
+                e.preventDefault();
+                this.endTouchDrag(e);
+            }
+            this.touchState.isDragging = false;
+        });
+        el.addEventListener('touchcancel', () => {
+            clearTimeout(this.touchState.timer);
+            if (this.touchState.isDragging) this.endTouchDrag(null, true);
+            this.touchState.isDragging = false;
+        });
+    },
+
+    startTouchDrag(x, y, el) {
+        if (this.touchState.isDragging) return;
+        this.touchState.isDragging = true;
+        const rect = el.getBoundingClientRect();
+        this.touchState.ghost = el.cloneNode(true);
+        Object.assign(this.touchState.ghost.style, {
+            position: 'fixed',
+            left: `${x - rect.width / 2}px`,
+            top: `${y - rect.height / 2}px`,
+            width: `${rect.width}px`,
+            zIndex: '9999',
+            opacity: '0.9',
+            pointerEvents: 'none',
+            boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.3)'
+        });
+        this.touchState.ghost.id = ''; // avoid duplicate IDs in the DOM
+        document.body.appendChild(this.touchState.ghost);
+        el.classList.add('opacity-40');
+        // Seed dragState so the shared handleDragOver/handleDrop logic works
+        this.dragState = { srcEl: el, srcId: el.dataset.id, srcType: el.dataset.type };
+        if (navigator.vibrate) navigator.vibrate(50);
+        this.updateTouchDrag({ touches: [{ clientX: x, clientY: y }] });
+    },
+
+    updateTouchDrag(e) {
+        const t = e.touches[0];
+        if (this.touchState.ghost) {
+            const rect = this.touchState.ghost.getBoundingClientRect();
+            this.touchState.ghost.style.top = `${t.clientY - rect.height / 2}px`;
+            this.touchState.ghost.style.left = `${t.clientX - rect.width / 2}px`;
+        }
+        // Hide the ghost while hit-testing so it doesn't intercept elementFromPoint
+        this.touchState.ghost.style.display = 'none';
+        const el = document.elementFromPoint(t.clientX, t.clientY);
+        this.touchState.ghost.style.display = '';
+        if (!el) return;
+        const row = el.closest('[data-type]');
+        if (!row || !this.el.contains(row) || !row.dataset.id) return;
+        if (row === this.touchState.originRow) {
+            this.clearFeedback();
+            delete this.dragState.targetEl;
+            delete this.dragState.position;
+            return;
+        }
+        this.handleDragOver({ clientX: t.clientX, clientY: t.clientY, preventDefault() {}, stopPropagation() {} }, row, row.dataset.type);
+    },
+
+    endTouchDrag(e, cancelled = false) {
+        if (this.touchState.ghost) {
+            this.touchState.ghost.remove();
+            this.touchState.ghost = null;
+        }
+        this.touchState.originRow && this.touchState.originRow.classList.remove('opacity-40');
+        this.touchState.originRow = null;
+        this.clearFeedback();
+        this.touchLastDragEnd = Date.now();
+
+        if (cancelled || !this.dragState || !this.dragState.position) {
+            this.dragState = null;
+            return;
+        }
+        const { srcEl, position } = this.dragState;
+        const srcLi = srcEl.dataset.type === 'project' ? srcEl.parentElement : srcEl;
+        const targetLi = this.dragState.targetEl
+            ? (this.dragState.targetEl.dataset.type === 'project' ? this.dragState.targetEl.parentElement : this.dragState.targetEl)
+            : null;
+        if (!targetLi) { this.dragState = null; return; }
+
+        // Same DOM manipulation as handleDrop
+        if (position === 'before') {
+            targetLi.parentNode.insertBefore(srcLi, targetLi);
+        } else if (position === 'after') {
+            targetLi.parentNode.insertBefore(srcLi, targetLi.nextSibling);
+        } else if (position === 'child' && srcEl.dataset.type === 'project') {
+            let ul = targetLi.querySelector('ul');
+            if (!ul) {
+                ul = document.createElement('ul');
+                ul.dataset.parentId = this.dragState.targetEl.dataset.id;
+                targetLi.appendChild(ul);
+            }
+            ul.appendChild(srcLi);
+        }
+
+        const parentUl = srcLi.parentNode;
+        const newParentId = srcEl.dataset.type === 'project' ? (parentUl.dataset.parentId || null) : null;
+        this.dragState = null;
+        this.finalizeReorder(srcEl.dataset.type, parentUl, newParentId);
     },
 
     handleDragOver(e, targetEl, targetType) {
@@ -287,6 +435,7 @@ const Sidebar = {
 
         this.updateFeedback(targetEl, position);
         this.dragState.targetId = targetEl.dataset.id;
+        this.dragState.targetEl = targetEl;
         this.dragState.position = position;
     },
 
