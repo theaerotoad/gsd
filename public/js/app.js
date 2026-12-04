@@ -210,13 +210,18 @@ const App = {
         
         if (show) {
             modal.classList.remove('hidden');
+            // iOS Safari ignores interactive-widget=resizes-content, so lift the
+            // sheet above the keyboard manually via visualViewport.
+            this.detachKeyboardTracking = this.trackKeyboard(modal);
             setTimeout(() => {
-                input.focus();
+                // preventScroll: avoid the page jumping while the keyboard opens
+                input.focus({ preventScroll: true });
                 if (autoMic && !voiceRecorder.isListening) {
                     document.getElementById('btn-mic').click();
                 }
             }, 50); 
         } else {
+            if (this.detachKeyboardTracking) { this.detachKeyboardTracking(); this.detachKeyboardTracking = null; }
             modal.classList.add('hidden');
             uiRenderer.hideSuggestions();
             input.blur();
@@ -224,6 +229,28 @@ const App = {
                 voiceRecorder.stop();
             }
         }
+    },
+
+    // Lifts the quick-add sheet above the on-screen keyboard on browsers that
+    // don't resizes-content with interactive-widget (iOS Safari). On Android
+    // Chrome the layout viewport already shrinks, so the overlap is ~0 and this
+    // is a no-op. Returns a detach function.
+    trackKeyboard(sheetEl) {
+        const vv = window.visualViewport;
+        if (!vv) return () => {};
+        const apply = () => {
+            const overlap = Math.max(0, (window.innerHeight || document.documentElement.clientHeight) - (vv.height + vv.offsetTop));
+            if (overlap > 40) sheetEl.style.bottom = overlap + 'px';
+            else sheetEl.style.bottom = '';
+        };
+        vv.addEventListener('resize', apply);
+        vv.addEventListener('scroll', apply);
+        apply();
+        return () => {
+            vv.removeEventListener('resize', apply);
+            vv.removeEventListener('scroll', apply);
+            sheetEl.style.bottom = '';
+        };
     },
 
     showToast(message) {
@@ -300,8 +327,18 @@ const App = {
         const hamburger = document.getElementById('hamburger-btn');
         const closeSidebarBtn = document.getElementById('sidebar-close-btn');
 
-        if (hamburger) hamburger.onclick = () => this.toggleSidebar(true);
+        if (hamburger) hamburger.onclick = () => this.toggleSidebar(!document.getElementById('sidebar').classList.contains('-translate-x-full'));
         if (closeSidebarBtn) closeSidebarBtn.onclick = () => this.toggleSidebar(false);
+
+        // On mobile, tap anywhere outside the open sidebar to dismiss it
+        document.addEventListener('click', (e) => {
+            if (window.innerWidth >= 768) return;
+            const sidebar = document.getElementById('sidebar');
+            if (!sidebar || sidebar.classList.contains('-translate-x-full')) return;
+            if (sidebar.contains(e.target)) return;
+            if (e.target.closest('#hamburger-btn')) return; // hamburger toggles on its own
+            this.toggleSidebar(false);
+        });
 
         const fab = document.getElementById('fab-add-task');
         if (fab) {
