@@ -632,7 +632,7 @@ class TestCliCommands:
         }
         mock_client.query.return_value = [{"c": 5}]
         
-        args = Namespace(command="proj", proj_cmd="rm", name="work")
+        args = Namespace(command="proj", proj_cmd="rm", name="work", force=True)
         gsd.cmd_proj(args)
         
         cmds = mock_client.sync_commands.call_args[0][0]

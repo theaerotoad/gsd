@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import sys
 import argparse
+import json
 import uuid
 import os
 import re
@@ -23,16 +24,75 @@ def _bind(sql, params):
         out.append(rest)
     return ''.join(out)
 
+
+def _emit_json(data):
+    print(json.dumps(data, indent=2))
+
+
+def _emit_error(msg, use_json=False, exit_code=1):
+    if use_json:
+        _emit_json({"ok": False, "changed": [], "created": [], "errors": [msg]})
+    else:
+        print(msg)
+    sys.exit(exit_code)
+
+
+def _extract_remainder_flags(raw_text, args):
+    use_json = bool(getattr(args, 'json', False))
+    dry_run = bool(getattr(args, 'dry_run', False))
+    if isinstance(raw_text, list):
+        kept = []
+        for tok in raw_text:
+            if tok == '--json':
+                use_json = True
+            elif tok == '--dry-run':
+                dry_run = True
+            else:
+                kept.append(tok)
+        return kept, use_json, dry_run
+    return raw_text, use_json, dry_run
+
+
+def _parse_short_ids(id_arg):
+    if isinstance(id_arg, list):
+        raw = " ".join(id_arg)
+    else:
+        raw = str(id_arg or "")
+    return [s.strip() for s in re.split(r'[,\s]+', raw.strip()) if s.strip()]
+
+
+def _format_rrule(rrule_str):
+    if not rrule_str:
+        return ""
+    params = dict(part.split('=', 1) for part in rrule_str.split(';') if '=' in part)
+    freq = params.get('FREQ')
+    interval = int(params.get('INTERVAL', 1))
+    if not freq:
+        return "Recurring"
+    if interval == 1:
+        return {"DAILY": "Daily", "WEEKLY": "Weekly", "MONTHLY": "Monthly", "YEARLY": "Yearly"}.get(freq, "Recurring")
+    return {"DAILY": f"Every {interval}d", "WEEKLY": f"Every {interval}w", "MONTHLY": f"Every {interval}mo", "YEARLY": f"Every {interval}y"}.get(freq, "Recurring")
+
+
+def _print_dry_run(commands):
+    print(f"[DRY RUN] Would send {len(commands)} command(s) (nothing sent):")
+    for c in commands:
+        ctype = c.get('type')
+        cargs = c.get('args', {})
+        summary = ", ".join(f"{k}={v!r}" for k, v in cargs.items() if v is not None and v != [])
+        print(f"  - {ctype}: {summary}")
+
+
 class GSDParser(argparse.ArgumentParser):
     def error(self, message):
         print(f"\nError: {message}\n")
         self.print_help()
         sys.exit(2)
 
-def resolve_item(client, short_id, user_id):
+
+def _resolve_item_with_error(client, short_id, user_id):
     if len(short_id.strip()) < 4:
-        print("Error: ID must be at least 4 characters")
-        return None
+        return None, "Error: ID must be at least 4 characters"
     # Prevent SQL injection via short_id
     safe_short = short_id.replace("'", "").replace("%", "")
     
@@ -49,15 +109,20 @@ def resolve_item(client, short_id, user_id):
     res = client.query(sql)
     
     if isinstance(res, dict) and "error" in res:
-        print(f"API Error: {res['error']}")
-        return None
+        return None, f"API Error: {res['error']}"
     if not res:
-        print(f"Error: No task found matching ID {short_id}")
-        return None
+        return None, f"Error: No task found matching ID {short_id}"
     if len(res) > 1:
-        print(f"Error: Multiple tasks match ID prefix {short_id}. Please provide more characters.")
+        return None, f"Error: Multiple tasks match ID prefix {short_id}. Please provide more characters."
+    return res[0], None
+
+
+def resolve_item(client, short_id, user_id):
+    item, err = _resolve_item_with_error(client, short_id, user_id)
+    if err:
+        print(err)
         return None
-    return res[0]
+    return item
 
 def resolve_short_id(client, short_id, user_id):
     item = resolve_item(client, short_id, user_id)
@@ -66,7 +131,13 @@ def resolve_short_id(client, short_id, user_id):
 def normalize_project_name(name):
     return re.sub(r'[\s_-]+', ' ', (name or '').strip()).lower()
 
-def get_project_id(client, proj_name, commands=None):
+def get_project_id(client, proj_name, commands=None, errors=None):
+    def _record_err(msg):
+        if errors is not None:
+            errors.append(msg)
+        else:
+            print(msg)
+
     if not proj_name: return None
     proj_name = proj_name.strip()
     if proj_name.startswith('#'):
@@ -84,7 +155,7 @@ def get_project_id(client, proj_name, commands=None):
     if proj_name_lower.startswith('id:'):
         id_prefix = proj_name[3:].strip().lower()
         if len(id_prefix) < 4:
-            print("Error: Project ID must be at least 4 characters.")
+            _record_err("Error: Project ID must be at least 4 characters.")
             return False
 
         def _find_by_id(prefix, projects):
@@ -101,7 +172,7 @@ def get_project_id(client, proj_name, commands=None):
         try:
             proj_id = _find_by_id(id_prefix, projects)
         except ValueError as e:
-            print(f"Error: {e}")
+            _record_err(f"Error: {e}")
             return False
 
         if not proj_id:
@@ -110,11 +181,11 @@ def get_project_id(client, proj_name, commands=None):
             try:
                 proj_id = _find_by_id(id_prefix, projects)
             except ValueError as e:
-                print(f"Error: {e}")
+                _record_err(f"Error: {e}")
                 return False
 
         if not proj_id:
-            print(f"Error: No project found matching ID '{id_prefix}'.")
+            _record_err(f"Error: No project found matching ID '{id_prefix}'.")
             return False
         return proj_id
 
@@ -159,7 +230,7 @@ def get_project_id(client, proj_name, commands=None):
     try:
         proj_id, resolved_parent_id, missing_parent = _resolve(proj_name, projects)
     except ValueError as e:
-        print(f"Error: {e}")
+        _record_err(f"Error: {e}")
         return False
 
     if not proj_id:
@@ -168,11 +239,11 @@ def get_project_id(client, proj_name, commands=None):
         try:
             proj_id, resolved_parent_id, missing_parent = _resolve(proj_name, projects)
         except ValueError as e:
-            print(f"Error: {e}")
+            _record_err(f"Error: {e}")
             return False
 
     if missing_parent:
-        print(f"Error: Parent '#{missing_parent}' not found.")
+        _record_err(f"Error: Parent '#{missing_parent}' not found.")
         return False
 
     if not proj_id and commands is not None:
@@ -218,18 +289,20 @@ def get_label_id(client, label_name, commands=None):
     return l_id
 
 def cmd_add(args, parser=None):
+    raw_text, use_json, dry_run = _extract_remainder_flags(args.text, args)
     client = ApiClient()
     try:
         user_id = client.login()
     except Exception as e:
-        print(f"Error authenticating: {e}")
-        sys.exit(3)
+        _emit_error(f"Error authenticating: {e}", use_json=use_json, exit_code=3)
 
-    text = " ".join(args.text).strip() if isinstance(args.text, list) else str(args.text or "").strip()
+    text = " ".join(raw_text).strip() if isinstance(raw_text, list) else str(raw_text or "").strip()
     if not text:
-        print("\nError: Task description is required.\n")
-        if parser: parser.print_help()
-        sys.exit(1)
+        if not use_json:
+            print("\nError: Task description is required.\n")
+            if parser: parser.print_help()
+            sys.exit(1)
+        _emit_error("Error: Task description is required.", use_json=True, exit_code=1)
 
     parsed = parse(text)
     commands = []
@@ -237,9 +310,12 @@ def cmd_add(args, parser=None):
     # Resolve Project
     SYSTEM_INBOX_ID = '00000000-0000-0000-0000-000000000000'
     proj_id = SYSTEM_INBOX_ID
+    proj_errors = [] if use_json else None
     if parsed.get('project_name'):
-        resolved_proj = get_project_id(client, parsed['project_name'], commands)
+        resolved_proj = get_project_id(client, parsed['project_name'], commands, errors=proj_errors)
         if resolved_proj is False:
+            if use_json:
+                _emit_json({"ok": False, "changed": [], "created": [], "errors": proj_errors or ["Error resolving project."]})
             sys.exit(1)
         if resolved_proj:
             proj_id = resolved_proj
@@ -336,11 +412,44 @@ def cmd_add(args, parser=None):
 
     commands.append(cmd)
 
+    created_objs = []
+    changed_objs = []
+    for c in commands:
+        if c['type'] == 'project_add':
+            created_objs.append({"type": "project", "id": c['args']['id'], "short_id": c['args']['id'][:8], "name": c['args']['name']})
+        elif c['type'] == 'label_add':
+            created_objs.append({"type": "label", "id": c['args']['id'], "short_id": c['args']['id'][:8], "name": c['args']['name']})
+        elif c['type'] == 'item_add':
+            created_objs.append({
+                "type": "item",
+                "id": item_id,
+                "short_id": item_id[:8],
+                "content": parsed['title'],
+                "priority": cmd['args']['priority'],
+                "project_id": proj_id,
+                "due_date": cmd['args'].get('due_date'),
+                "rrule": cmd['args'].get('rrule'),
+                "parent_id": parent_id,
+            })
+        elif c['type'] == 'item_update':
+            changed_objs.append({"type": "item", "id": c['args']['id'], "short_id": c['args']['id'][:8], **c['args']})
+
+    if dry_run:
+        if use_json:
+            _emit_json({"ok": True, "dry_run": True, "changed": changed_objs, "created": created_objs, "errors": [], "commands": commands})
+        else:
+            _print_dry_run(commands)
+        return
+
     try:
         client.sync_commands(commands)
         # Invalidate cache if we added projects/labels so the next run pulls the new ones
         if len(commands) > 1 and os.path.exists(Config.CACHE_FILE):
             os.remove(Config.CACHE_FILE)
+
+        if use_json:
+            _emit_json({"ok": True, "changed": changed_objs, "created": created_objs, "errors": []})
+            return
 
         for c in commands:
             if c['type'] == 'project_add':
@@ -366,122 +475,203 @@ def cmd_add(args, parser=None):
         else:
             print(f"Added task {item_id[:8]}: '{parsed['title']}'")
     except Exception as e:
-        print(f"Error adding task: {e}")
-        sys.exit(3)
+        _emit_error(f"Error adding task: {e}", use_json=use_json, exit_code=3)
 
 def cmd_do(args, parser=None):
-    client = ApiClient()
-    user_id = client.login()
-    item = resolve_item(client, args.id, user_id)
-    if not item: sys.exit(1)
-    full_id = item['id']
-
-    commands = [{
-        "type": "item_complete",
-        "uuid": str(uuid.uuid4()),
-        "args": {"id": full_id}
-    }]
-
-    next_date = None
-    if item.get('rrule'):
-        next_date = next_occurrence(item.get('rrule'), item.get('due_string'), item.get('due_date'))
-        if next_date:
-            raw_labels = item.get('current_labels')
-            label_ids = [lid for lid in raw_labels.split(',') if lid] if raw_labels else []
-            commands.append({
-                "type": "item_add",
-                "uuid": str(uuid.uuid4()),
-                "args": {
-                    "id": spawned_item_id(full_id, next_date),
-                    "content": item.get('content'),
-                    "project_id": item.get('project_id'),
-                    "section_id": item.get('section_id'),
-                    "parent_id": item.get('parent_id'),
-                    "priority": item.get('priority') if item.get('priority') is not None else 4,
-                    "child_order": item.get('child_order') if item.get('child_order') is not None else 0,
-                    "due_date": f"{next_date}T12:00:00",
-                    "due_string": item.get('due_string'),
-                    "rrule": item.get('rrule'),
-                    "label_ids": label_ids
-                }
-            })
-
-    client.sync_commands(commands)
-    if next_date:
-        print(f"Task completed: {args.id}. Next occurrence due {next_date}.")
-    else:
-        print(f"Task completed: {args.id}")
-
-def cmd_undo(args, parser=None):
-    client = ApiClient()
-    user_id = client.login()
-    item = resolve_item(client, args.id, user_id)
-    if not item: sys.exit(1)
-    full_id = item['id']
-
-    commands = [{
-        "type": "item_uncomplete",
-        "uuid": str(uuid.uuid4()),
-        "args": {"id": full_id}
-    }]
-
-    if item.get('rrule'):
-        next_date = next_occurrence(
-            item.get('rrule'),
-            item.get('due_string'),
-            item.get('due_date'),
-            now=item.get('completed_at')
-        )
-        if next_date:
-            commands.append({
-                "type": "item_delete",
-                "uuid": str(uuid.uuid4()),
-                "args": {"id": spawned_item_id(full_id, next_date)}
-            })
-
-    client.sync_commands(commands)
-    print(f"Task uncompleted: {args.id}")
-
-def cmd_mod(args, parser=None):
+    use_json = bool(getattr(args, 'json', False))
     client = ApiClient()
     try:
         user_id = client.login()
     except Exception as e:
-        print(f"Error authenticating: {e}")
-        sys.exit(3)
+        _emit_error(f"Error authenticating: {e}", use_json=use_json, exit_code=3)
 
-    raw_str = " ".join([args.id] + args.text).strip()
+    short_ids = _parse_short_ids(args.id)
+    if not short_ids:
+        _emit_error("Error: Task ID is required.", use_json=use_json, exit_code=1)
+
+    resolved = []
+    seen_ids = set()
+    for sid in short_ids:
+        item, err = _resolve_item_with_error(client, sid, user_id)
+        if err:
+            _emit_error(err, use_json=use_json, exit_code=1)
+        if item['id'] not in seen_ids:
+            seen_ids.add(item['id'])
+            resolved.append((sid, item))
+
+    commands = []
+    changed_objs = []
+    created_objs = []
+    messages = []
+
+    for sid, item in resolved:
+        full_id = item['id']
+        commands.append({
+            "type": "item_complete",
+            "uuid": str(uuid.uuid4()),
+            "args": {"id": full_id}
+        })
+        changed_objs.append({"type": "item", "id": full_id, "short_id": full_id[:8], "action": "completed"})
+
+        next_date = None
+        if item.get('rrule'):
+            next_date = next_occurrence(item.get('rrule'), item.get('due_string'), item.get('due_date'))
+            if next_date:
+                raw_labels = item.get('current_labels')
+                label_ids = [lid for lid in raw_labels.split(',') if lid] if raw_labels else []
+                spawn_id = spawned_item_id(full_id, next_date)
+                commands.append({
+                    "type": "item_add",
+                    "uuid": str(uuid.uuid4()),
+                    "args": {
+                        "id": spawn_id,
+                        "content": item.get('content'),
+                        "project_id": item.get('project_id'),
+                        "section_id": item.get('section_id'),
+                        "parent_id": item.get('parent_id'),
+                        "priority": item.get('priority') if item.get('priority') is not None else 4,
+                        "child_order": item.get('child_order') if item.get('child_order') is not None else 0,
+                        "due_date": f"{next_date}T12:00:00",
+                        "due_string": item.get('due_string'),
+                        "rrule": item.get('rrule'),
+                        "label_ids": label_ids
+                    }
+                })
+                created_objs.append({
+                    "type": "item",
+                    "id": spawn_id,
+                    "short_id": spawn_id[:8],
+                    "content": item.get('content'),
+                    "due_date": f"{next_date}T12:00:00",
+                    "rrule": item.get('rrule'),
+                })
+
+        if next_date:
+            messages.append(f"Task completed: {sid}. Next occurrence due {next_date}.")
+        else:
+            messages.append(f"Task completed: {sid}")
+
+    try:
+        client.sync_commands(commands)
+    except Exception as e:
+        _emit_error(f"Error completing task: {e}", use_json=use_json, exit_code=3)
+
+    if use_json:
+        _emit_json({"ok": True, "changed": changed_objs, "created": created_objs, "errors": []})
+    else:
+        print("\n".join(messages))
+
+def cmd_undo(args, parser=None):
+    use_json = bool(getattr(args, 'json', False))
+    client = ApiClient()
+    try:
+        user_id = client.login()
+    except Exception as e:
+        _emit_error(f"Error authenticating: {e}", use_json=use_json, exit_code=3)
+
+    short_ids = _parse_short_ids(args.id)
+    if not short_ids:
+        _emit_error("Error: Task ID is required.", use_json=use_json, exit_code=1)
+
+    resolved = []
+    seen_ids = set()
+    for sid in short_ids:
+        item, err = _resolve_item_with_error(client, sid, user_id)
+        if err:
+            _emit_error(err, use_json=use_json, exit_code=1)
+        if item['id'] not in seen_ids:
+            seen_ids.add(item['id'])
+            resolved.append((sid, item))
+
+    commands = []
+    changed_objs = []
+    messages = []
+
+    for sid, item in resolved:
+        full_id = item['id']
+        commands.append({
+            "type": "item_uncomplete",
+            "uuid": str(uuid.uuid4()),
+            "args": {"id": full_id}
+        })
+        changed_objs.append({"type": "item", "id": full_id, "short_id": full_id[:8], "action": "uncompleted"})
+
+        if item.get('rrule'):
+            next_date = next_occurrence(
+                item.get('rrule'),
+                item.get('due_string'),
+                item.get('due_date'),
+                now=item.get('completed_at')
+            )
+            if next_date:
+                spawn_id = spawned_item_id(full_id, next_date)
+                commands.append({
+                    "type": "item_delete",
+                    "uuid": str(uuid.uuid4()),
+                    "args": {"id": spawn_id}
+                })
+                changed_objs.append({"type": "item", "id": spawn_id, "short_id": spawn_id[:8], "action": "deleted_spawn"})
+
+        messages.append(f"Task uncompleted: {sid}")
+
+    try:
+        client.sync_commands(commands)
+    except Exception as e:
+        _emit_error(f"Error uncompleting task: {e}", use_json=use_json, exit_code=3)
+
+    if use_json:
+        _emit_json({"ok": True, "changed": changed_objs, "created": [], "errors": []})
+    else:
+        print("\n".join(messages))
+
+def cmd_mod(args, parser=None):
+    raw_text_tokens, use_json, dry_run = _extract_remainder_flags(args.text, args)
+    client = ApiClient()
+    try:
+        user_id = client.login()
+    except Exception as e:
+        _emit_error(f"Error authenticating: {e}", use_json=use_json, exit_code=3)
+
+    text_parts = raw_text_tokens if isinstance(raw_text_tokens, list) else [str(raw_text_tokens or "")]
+    raw_str = " ".join([args.id] + text_parts).strip()
     
     # Isolate comma-separated IDs from the rest of the text
     m = re.match(r'^([a-zA-Z0-9\-]+(?:\s*,\s*[a-zA-Z0-9\-]+)*)(?:\s+(.*))?$', raw_str)
     if not m:
-        print("\nError: Could not parse IDs and modification text. Format: gsd mod id1, id2 +@label p1\n")
-        if parser: parser.print_help()
-        sys.exit(1)
+        if not use_json:
+            print("\nError: Could not parse IDs and modification text. Format: gsd mod id1, id2 +@label p1\n")
+            if parser: parser.print_help()
+            sys.exit(1)
+        _emit_error("Error: Could not parse IDs and modification text.", use_json=True, exit_code=1)
         
     ids_str = m.group(1)
     mod_text = m.group(2) or ""
     
     if not mod_text.strip():
-        print("\nError: Modifications text is required.\n")
-        if parser: parser.print_help()
-        sys.exit(1)
+        if not use_json:
+            print("\nError: Modifications text is required.\n")
+            if parser: parser.print_help()
+            sys.exit(1)
+        _emit_error("Error: Modifications text is required.", use_json=True, exit_code=1)
         
     short_ids = [s.strip() for s in ids_str.split(',')]
     
     # Resolve all items first
     items = []
     for sid in short_ids:
-        item = resolve_item(client, sid, user_id)
-        if not item:
-            sys.exit(1)
+        item, err = _resolve_item_with_error(client, sid, user_id)
+        if err:
+            _emit_error(err, use_json=use_json, exit_code=1)
         items.append(item)
     
     parsed = parse(mod_text)
     unparsed = parsed.get('meta', {}).get('unparsed', '').strip()
     if unparsed:
-        print(f"Error: Didn't understand '{unparsed}'. Nothing changed. Use 'gsd edit <id> <title>' to change the title.")
-        sys.exit(1)
+        _emit_error(
+            f"Error: Didn't understand '{unparsed}'. Nothing changed. Use 'gsd edit <id> <title>' to change the title.",
+            use_json=use_json,
+            exit_code=1,
+        )
 
     commands = []
     
@@ -493,9 +683,12 @@ def cmd_mod(args, parser=None):
         shared_update_args['priority'] = parsed['priority']
         
     # Project
+    proj_errors = [] if use_json else None
     if parsed.get('project_name'):
-        resolved_proj = get_project_id(client, parsed['project_name'], commands)
+        resolved_proj = get_project_id(client, parsed['project_name'], commands, errors=proj_errors)
         if resolved_proj is False:
+            if use_json:
+                _emit_json({"ok": False, "changed": [], "created": [], "errors": proj_errors or ["Error resolving project."]})
             sys.exit(1)
         if resolved_proj:
             shared_update_args['project_id'] = resolved_proj
@@ -707,11 +900,35 @@ def cmd_mod(args, parser=None):
             if item_diff:
                 diffs.append(f"Task {item['id'][:8]} updated: {', '.join(item_diff)}")
             
+    created_objs = []
+    changed_objs = []
+    for c in commands:
+        if c['type'] == 'project_add':
+            created_objs.append({"type": "project", "id": c['args']['id'], "short_id": c['args']['id'][:8], "name": c['args']['name']})
+        elif c['type'] == 'label_add':
+            created_objs.append({"type": "label", "id": c['args']['id'], "short_id": c['args']['id'][:8], "name": c['args']['name']})
+        elif c['type'] == 'item_update':
+            changed_objs.append({"type": "item", "id": c['args']['id'], "short_id": c['args']['id'][:8], **c['args']})
+
+    if dry_run:
+        if use_json:
+            _emit_json({"ok": True, "dry_run": True, "changed": changed_objs, "created": created_objs, "errors": [], "commands": commands})
+        elif commands:
+            _print_dry_run(commands)
+            if diffs:
+                print("\n".join(diffs))
+        else:
+            print("[DRY RUN] No changes (values already set).")
+        return
+
     if commands:
         try:
             client.sync_commands(commands)
             if any(c['type'] in ['project_add', 'label_add'] for c in commands) and os.path.exists(Config.CACHE_FILE):
                 os.remove(Config.CACHE_FILE)
+            if use_json:
+                _emit_json({"ok": True, "changed": changed_objs, "created": created_objs, "errors": []})
+                return
             for c in commands:
                 if c['type'] == 'project_add':
                     print(f"NEW project created: #{c['args']['name']}")
@@ -720,10 +937,12 @@ def cmd_mod(args, parser=None):
             if diffs:
                 print("\n".join(diffs))
         except Exception as e:
-            print(f"Error updating task: {e}")
-            sys.exit(3)
+            _emit_error(f"Error updating task: {e}", use_json=use_json, exit_code=3)
     else:
-        print("No changes (values already set).")
+        if use_json:
+            _emit_json({"ok": True, "changed": [], "created": [], "errors": []})
+        else:
+            print("No changes (values already set).")
 
 def cmd_edit(args, parser=None):
     client = ApiClient()
@@ -751,17 +970,175 @@ def cmd_edit(args, parser=None):
 
 
 def cmd_rm(args, parser=None):
+    use_json = bool(getattr(args, 'json', False))
+    dry_run = bool(getattr(args, 'dry_run', False))
     client = ApiClient()
-    user_id = client.login()
-    full_id = resolve_short_id(client, args.id, user_id)
-    if not full_id: sys.exit(1)
-    
-    client.sync_commands([{
-        "type": "item_delete",
-        "uuid": str(uuid.uuid4()),
-        "args": {"id": full_id}
-    }])
-    print(f"Task deleted: {args.id}")
+    try:
+        user_id = client.login()
+    except Exception as e:
+        _emit_error(f"Error authenticating: {e}", use_json=use_json, exit_code=3)
+
+    short_ids = _parse_short_ids(args.id)
+    if not short_ids:
+        _emit_error("Error: Task ID is required.", use_json=use_json, exit_code=1)
+
+    resolved = []
+    seen_ids = set()
+    for sid in short_ids:
+        item, err = _resolve_item_with_error(client, sid, user_id)
+        if err:
+            _emit_error(err, use_json=use_json, exit_code=1)
+        if item['id'] not in seen_ids:
+            seen_ids.add(item['id'])
+            resolved.append((sid, item))
+
+    commands = []
+    changed_objs = []
+    for sid, item in resolved:
+        full_id = item['id']
+        commands.append({
+            "type": "item_delete",
+            "uuid": str(uuid.uuid4()),
+            "args": {"id": full_id}
+        })
+        changed_objs.append({"type": "item", "id": full_id, "short_id": full_id[:8], "content": item.get('content'), "action": "deleted"})
+
+    if dry_run:
+        if use_json:
+            _emit_json({"ok": True, "dry_run": True, "changed": changed_objs, "created": [], "errors": [], "commands": commands})
+        else:
+            _print_dry_run(commands)
+        return
+
+    try:
+        client.sync_commands(commands)
+    except Exception as e:
+        _emit_error(f"Error deleting task: {e}", use_json=use_json, exit_code=3)
+
+    if use_json:
+        _emit_json({"ok": True, "changed": changed_objs, "created": [], "errors": []})
+    else:
+        for sid, _ in resolved:
+            print(f"Task deleted: {sid}")
+
+
+def cmd_show(args, parser=None):
+    use_json = bool(getattr(args, 'json', False))
+    client = ApiClient()
+    try:
+        user_id = client.login()
+    except Exception as e:
+        _emit_error(f"Error authenticating: {e}", use_json=use_json, exit_code=3)
+
+    item, err = _resolve_item_with_error(client, args.id, user_id)
+    if err:
+        _emit_error(err, use_json=use_json, exit_code=1)
+
+    metadata = client.get_cached_metadata()
+    projects_by_id = {p['id']: p['name'] for p in metadata.get('projects', []) if not p.get('is_deleted')}
+    labels_by_id = {l['id']: l['name'] for l in metadata.get('labels', []) if not l.get('is_deleted')}
+
+    proj_id = item.get('project_id')
+    if proj_id and proj_id not in projects_by_id:
+        metadata = client.fetch_metadata()
+        projects_by_id = {p['id']: p['name'] for p in metadata.get('projects', []) if not p.get('is_deleted')}
+        labels_by_id = {l['id']: l['name'] for l in metadata.get('labels', []) if not l.get('is_deleted')}
+
+    project_name = projects_by_id.get(proj_id, 'Inbox')
+    raw_labels = item.get('current_labels')
+    label_ids = [lid for lid in raw_labels.split(',') if lid] if raw_labels else []
+    label_names = [labels_by_id.get(lid, lid[:8]) for lid in label_ids]
+
+    parent = None
+    if item.get('parent_id'):
+        p_sql = (
+            f"SELECT id, content, checked FROM items WHERE id = '{item['parent_id']}' "
+            f"AND IFNULL(is_deleted, 0) = 0 "
+            f"AND (added_by_uid = '{user_id}' OR project_id IN (SELECT project_id FROM collaborators WHERE user_id = '{user_id}')) "
+            f"LIMIT 1"
+        )
+        try:
+            p_res = client.query(p_sql)
+            if isinstance(p_res, list) and p_res:
+                parent = p_res[0]
+        except Exception:
+            parent = None
+
+    children = []
+    c_sql = (
+        f"SELECT id, content, checked, priority, child_order FROM items WHERE parent_id = '{item['id']}' "
+        f"AND IFNULL(is_deleted, 0) = 0 AND IFNULL(is_archived, 0) = 0 "
+        f"AND (added_by_uid = '{user_id}' OR project_id IN (SELECT project_id FROM collaborators WHERE user_id = '{user_id}')) "
+        f"ORDER BY COALESCE(child_order, 0) ASC, COALESCE(priority, 4) ASC, id ASC"
+    )
+    try:
+        c_res = client.query(c_sql)
+        if isinstance(c_res, list):
+            children = c_res
+    except Exception:
+        children = []
+
+    rec_human = _format_rrule(item.get('rrule')) if item.get('rrule') else None
+
+    if use_json:
+        _emit_json({
+            "id": item['id'],
+            "short_id": item['id'][:8],
+            "content": item.get('content'),
+            "description": item.get('description'),
+            "priority": item.get('priority'),
+            "project_id": proj_id,
+            "project": project_name,
+            "due_date": item.get('due_date'),
+            "due_string": item.get('due_string'),
+            "rrule": item.get('rrule'),
+            "recurrence": rec_human,
+            "checked": bool(item.get('checked')),
+            "completed_at": item.get('completed_at'),
+            "created_at": item.get('created_at'),
+            "updated_at": item.get('updated_at'),
+            "child_order": item.get('child_order'),
+            "parent_id": item.get('parent_id'),
+            "parent": {"id": parent['id'], "short_id": parent['id'][:8], "content": parent.get('content')} if parent else None,
+            "children": [
+                {"id": c['id'], "short_id": c['id'][:8], "content": c.get('content'), "checked": bool(c.get('checked'))}
+                for c in children
+            ],
+            "labels": label_names,
+        })
+        return
+
+    status = f"Completed ({item.get('completed_at')})" if item.get('checked') else "Active"
+    print(f"Task:       {item['id'][:8]} ({item['id']})")
+    print(f"Content:    {item.get('content')}")
+    if item.get('description'):
+        print(f"Notes:      {item.get('description')}")
+    print(f"Status:     {status}")
+    print(f"Priority:   p{item.get('priority') if item.get('priority') is not None else 4}")
+    print(f"Project:    #{project_name}")
+    print(f"Due:        {item.get('due_date') or 'None'}")
+    if item.get('rrule') or item.get('due_string'):
+        rec_parts = [p for p in [item.get('due_string'), rec_human, item.get('rrule')] if p]
+        print(f"Recurrence: {' | '.join(rec_parts)}")
+    else:
+        print("Recurrence: None")
+    print(f"Labels:     {' '.join(f'@{n}' for n in label_names) if label_names else 'None'}")
+    if parent:
+        print(f"Parent:     {parent['id'][:8]} {parent.get('content')}")
+    elif item.get('parent_id'):
+        print(f"Parent:     {item['parent_id'][:8]}")
+    else:
+        print("Parent:     None")
+    if children:
+        print(f"Children:   ({len(children)})")
+        for c in children:
+            box = "[x]" if c.get('checked') else "[ ]"
+            print(f"  - {box} {c['id'][:8]} {c.get('content')}")
+    else:
+        print("Children:   None")
+    print(f"Order:      {item.get('child_order') if item.get('child_order') is not None else 0}")
+    print(f"Created:    {item.get('created_at') or 'None'}")
+    print(f"Updated:    {item.get('updated_at') or 'None'}")
 
 def cmd_archive(args, parser=None):
     client = ApiClient()
@@ -852,6 +1229,28 @@ def cmd_proj(args, parser=None):
                 tasks_by_id[pid]['children'].append(p)
             else:
                 roots.append(p)
+
+        if getattr(args, 'json', False):
+            out_projects = []
+
+            def collect_node(node):
+                stats = proj_counts.get(node['id'], {'total': 0, 'done': 0})
+                out_projects.append({
+                    "id": node['id'],
+                    "short_id": node['id'][:8],
+                    "name": node['name'],
+                    "parent_id": node.get('parent_id'),
+                    "child_order": node.get('child_order') if node.get('child_order') is not None else 0,
+                    "task_count": stats['total'],
+                    "done_count": stats['done'],
+                })
+                for child in sorted(node['children'], key=lambda x: (x.get('child_order') if x.get('child_order') is not None else 0, x.get('id', ''))):
+                    collect_node(child)
+
+            for root in roots:
+                collect_node(root)
+            _emit_json({"projects": out_projects})
+            return
 
         show_ids = getattr(args, 'ids', False)
 
@@ -984,11 +1383,27 @@ def cmd_proj(args, parser=None):
         except Exception:
             pass
 
+        dry_run = bool(getattr(args, 'dry_run', False))
+        force = bool(getattr(args, 'force', False))
+
+        if (affected_tasks > 0 or affected_subprojs > 0) and not force and not dry_run:
+            task_word = "task" if affected_tasks == 1 else "tasks"
+            sub_word = "sub-project" if affected_subprojs == 1 else "sub-projects"
+            print(f"Error: Project '{args.name}' has {affected_tasks} {task_word} and {affected_subprojs} {sub_word}. Use --force to delete.")
+            sys.exit(1)
+
         cmd = {
             "type": "project_delete",
             "uuid": str(uuid.uuid4()),
             "args": {"id": proj_id}
         }
+        if dry_run:
+            if (affected_tasks > 0 or affected_subprojs > 0) and not force:
+                task_word = "task" if affected_tasks == 1 else "tasks"
+                sub_word = "sub-project" if affected_subprojs == 1 else "sub-projects"
+                print(f"[DRY RUN] Note: Project '{args.name}' has {affected_tasks} {task_word} and {affected_subprojs} {sub_word} (--force required to execute).")
+            _print_dry_run([cmd])
+            return
         try:
             client.sync_commands([cmd])
             if os.path.exists(Config.CACHE_FILE): os.remove(Config.CACHE_FILE)
@@ -1151,7 +1566,23 @@ def cmd_label(args, parser=None):
                 if row.get('checked'):
                     label_counts[lid]['done'] += c
                     
-        for l in sorted(labels, key=lambda x: (x.get('item_order') if x.get('item_order') is not None else 0, x.get('id', ''))):
+        sorted_labels = sorted(labels, key=lambda x: (x.get('item_order') if x.get('item_order') is not None else 0, x.get('id', '')))
+        if getattr(args, 'json', False):
+            out_labels = []
+            for l in sorted_labels:
+                stats = label_counts.get(l['id'], {'total': 0, 'done': 0})
+                out_labels.append({
+                    "id": l['id'],
+                    "short_id": l['id'][:8],
+                    "name": l['name'],
+                    "item_order": l.get('item_order') if l.get('item_order') is not None else 0,
+                    "task_count": stats['total'],
+                    "done_count": stats['done'],
+                })
+            _emit_json({"labels": out_labels})
+            return
+
+        for l in sorted_labels:
             stats = label_counts.get(l['id'], {'total': 0, 'done': 0})
             total = stats['total']
             done = stats['done']
@@ -1354,12 +1785,12 @@ def cmd_ls(args, parser=None):
     Evaluates filter text through the query compiler and displays 
     tasks in a highly compact, terminal-friendly format.
     """
+    use_json = bool(getattr(args, 'json', False))
     client = ApiClient()
     try:
         user_id = client.login()
     except Exception as e:
-        print(f"Error authenticating: {e}")
-        sys.exit(3)
+        _emit_error(f"Error authenticating: {e}", use_json=use_json, exit_code=3)
 
     compiler = QueryCompiler()
     compiler.set_context(user_id)
@@ -1369,8 +1800,7 @@ def cmd_ls(args, parser=None):
         compiled = compiler.compile(filter_str)
         bound_where = _bind(compiled['sql'], compiled['params'])
     except QueryError as e:
-        print(f"Error: {e}")
-        sys.exit(1)
+        _emit_error(f"Error: {e}", use_json=use_json, exit_code=1)
     
     # We must formulate raw SQL with user isolation safely embedded
     base_sql = """
@@ -1394,12 +1824,29 @@ def cmd_ls(args, parser=None):
     try:
         results = client.query(final_sql)
     except Exception as e:
-        print(f"Error querying backend: {e}")
-        sys.exit(3)
+        _emit_error(f"Error querying backend: {e}", use_json=use_json, exit_code=3)
         
     if isinstance(results, dict) and "error" in results:
-        print(f"API Error: {results['error']}")
-        sys.exit(3)
+        _emit_error(f"API Error: {results['error']}", use_json=use_json, exit_code=3)
+
+    if use_json:
+        tasks_out = []
+        for row in results:
+            lbls = [l for l in row['label_names'].split(',') if l] if row.get('label_names') else []
+            tasks_out.append({
+                "id": row['id'],
+                "short_id": row['id'][:8],
+                "content": row['content'],
+                "priority": row.get('priority'),
+                "due_date": row.get('due_date'),
+                "project": row.get('project_name') or "Inbox",
+                "labels": lbls,
+                "checked": bool(row.get('checked')),
+                "rrule": row.get('rrule'),
+                "parent_id": row.get('parent_id'),
+            })
+        _emit_json({"tasks": tasks_out})
+        return
 
     # Build Tree Structure
     tasks_by_id = {row['id']: dict(row, children=[]) for row in results}
@@ -1412,15 +1859,7 @@ def cmd_ls(args, parser=None):
         else:
             roots.append(row)
             
-    def format_rrule(rrule_str):
-        if not rrule_str: return ""
-        params = dict(part.split('=', 1) for part in rrule_str.split(';') if '=' in part)
-        freq = params.get('FREQ')
-        interval = int(params.get('INTERVAL', 1))
-        if not freq: return "Recurring"
-        if interval == 1:
-            return {"DAILY": "Daily", "WEEKLY": "Weekly", "MONTHLY": "Monthly", "YEARLY": "Yearly"}.get(freq, "Recurring")
-        return {"DAILY": f"Every {interval}d", "WEEKLY": f"Every {interval}w", "MONTHLY": f"Every {interval}mo", "YEARLY": f"Every {interval}y"}.get(freq, "Recurring")
+    format_rrule = _format_rrule
 
     def render_node(node, depth=0, hide_project=False):
         short_id = node['id'][:8]
@@ -1564,38 +2003,52 @@ def main():
     subparsers = parser.add_subparsers(dest="command", required=True)
     
     # The 'ls' command
-    ls_parser = subparsers.add_parser("ls", help="List tasks matching a filter", epilog="Examples: gsd ls '#work & due:today' | gsd ls '#\"Multi Word\"' | gsd ls 'context:errands'")
+    ls_parser = subparsers.add_parser("ls", help="List tasks matching a filter", epilog="Examples: gsd ls '#work & due:today' | gsd ls '#\"Multi Word\"' | gsd ls 'context:errands' --json")
     ls_parser.add_argument("filter", nargs="?", default="", help="Natural language query filter")
     ls_parser.add_argument("--flat", action="store_true", help="Display tasks in a flat list without grouping by project")
+    ls_parser.add_argument("--json", action="store_true", help="Output result as JSON")
+    
+    # The 'show' command
+    show_parser = subparsers.add_parser("show", help="Show full details for a task")
+    show_parser.add_argument("id", help="Task ID (short UUID, min 4 chars)")
+    show_parser.add_argument("--json", action="store_true", help="Output result as JSON")
     
     # The 'add' command
-    add_parser = subparsers.add_parser("add", help="Add a new task using natural language", epilog="Syntax: gsd add <description> [#project|#\"Multi Word\"|#Parent/Child|#id:<prefix>] [@label] [p1-p4] [due:<date>|due none] [recurrence]")
+    add_parser = subparsers.add_parser("add", help="Add a new task using natural language", epilog="Syntax: gsd add [--json] [--dry-run] <description> [#project|#\"Multi Word\"|#Parent/Child|#id:<prefix>] [@label] [p1-p4] [due:<date>|due none] [recurrence]")
+    add_parser.add_argument("--json", action="store_true", help="Output result as JSON")
+    add_parser.add_argument("--dry-run", action="store_true", help="Show commands that would be sent without modifying data")
     add_parser.add_argument("text", nargs=argparse.REMAINDER, help="Task description (e.g. 'Buy milk #groceries p2 due:2026-12-15')")
     
     # The 'do' command
-    do_parser = subparsers.add_parser("do", help="Mark a task as complete")
-    do_parser.add_argument("id", help="Task ID (short UUID)")
+    do_parser = subparsers.add_parser("do", help="Mark one or more tasks as complete")
+    do_parser.add_argument("id", nargs="+", help="Task ID(s) (comma-separated short UUIDs)")
+    do_parser.add_argument("--json", action="store_true", help="Output result as JSON")
     
     # The 'undo' command
-    undo_parser = subparsers.add_parser("undo", help="Mark a task as uncompleted")
-    undo_parser.add_argument("id", help="Task ID (short UUID)")
+    undo_parser = subparsers.add_parser("undo", help="Mark one or more tasks as uncompleted")
+    undo_parser.add_argument("id", nargs="+", help="Task ID(s) (comma-separated short UUIDs)")
+    undo_parser.add_argument("--json", action="store_true", help="Output result as JSON")
     
     # The 'rm' command
-    rm_parser = subparsers.add_parser("rm", help="Delete a task")
-    rm_parser.add_argument("id", help="Task ID (short UUID)")
+    rm_parser = subparsers.add_parser("rm", help="Delete one or more tasks")
+    rm_parser.add_argument("id", nargs="+", help="Task ID(s) (comma-separated short UUIDs)")
+    rm_parser.add_argument("--json", action="store_true", help="Output result as JSON")
+    rm_parser.add_argument("--dry-run", action="store_true", help="Show commands that would be sent without deleting")
     
     # The 'archive' command
     archive_parser = subparsers.add_parser("archive", help="Archive all completed tasks")
     
     # The 'mod' command
-    mod_parser = subparsers.add_parser("mod", help="Modify attributes on one or more tasks", epilog="Syntax: gsd mod <id1,id2> [#project|#\"Multi Word\"|#id:<prefix>] [+@add_label] [-@rm_label] [p1-p4] [due:<date>|due none] [parent:<id>] [top|bottom|before:<id>|after:<id>]")
+    mod_parser = subparsers.add_parser("mod", help="Modify attributes on one or more tasks", epilog="Syntax: gsd mod [--json] [--dry-run] <id1,id2> [#project|#\"Multi Word\"|#id:<prefix>] [+@add_label] [-@rm_label] [p1-p4] [due:<date>|due none] [parent:<id>] [top|bottom|before:<id>|after:<id>]")
+    mod_parser.add_argument("--json", action="store_true", help="Output result as JSON")
+    mod_parser.add_argument("--dry-run", action="store_true", help="Show commands that would be sent without modifying data")
     mod_parser.add_argument("id", help="Task ID(s) (comma-separated short UUIDs)")
     mod_parser.add_argument("text", nargs=argparse.REMAINDER, help="Modifications (e.g. '+@urgent -@calls p1 due:2026-12-15' or 'due none')")
     
     # The 'edit' command
-    edit_parser = subparsers.add_parser("edit", help="Edit the text/title of a task", epilog="Syntax: gsd edit <id> <new title>")
+    edit_parser = subparsers.add_parser("edit", help="Edit the literal text/title of a task (no NLP parsing)", epilog="Syntax: gsd edit <id> <new literal title> (Note: stores text literally without parsing dates, projects, or labels)")
     edit_parser.add_argument("id", help="Task ID (short UUID)")
-    edit_parser.add_argument("text", nargs=argparse.REMAINDER, help="The new task title")
+    edit_parser.add_argument("text", nargs=argparse.REMAINDER, help="The new literal task title")
     
     # The 'proj' command
     proj_parser = subparsers.add_parser("proj", help="Manage projects")
@@ -1603,6 +2056,7 @@ def main():
     
     proj_ls = proj_subparsers.add_parser("ls", help="List all projects in a tree")
     proj_ls.add_argument("--ids", action="store_true", help="Show 8-character project IDs")
+    proj_ls.add_argument("--json", action="store_true", help="Output result as JSON")
     
     proj_add = proj_subparsers.add_parser("add", help="Add a new project", epilog="Syntax: gsd proj add <name> [--parent <parent_name>] [top|bottom|before:<name>|after:<name>]")
     proj_add.add_argument("name", nargs="+", help="Project name and modifiers (e.g. #NewProject parent:Work)")
@@ -1610,6 +2064,8 @@ def main():
     
     proj_rm = proj_subparsers.add_parser("rm", help="Delete a project")
     proj_rm.add_argument("name", help="Project name")
+    proj_rm.add_argument("--force", action="store_true", help="Delete even when the project contains tasks or sub-projects")
+    proj_rm.add_argument("--dry-run", action="store_true", help="Show commands that would be sent without deleting")
     
     proj_mod = proj_subparsers.add_parser("mod", help="Modify a project", epilog="Syntax: gsd proj mod <name> [new_name] [parent:<name>] [top|bottom|before:<name>|after:<name>]")
     proj_mod.add_argument("name", help="Target project name")
@@ -1620,6 +2076,7 @@ def main():
     label_subparsers = label_parser.add_subparsers(dest="label_cmd", required=True)
     
     label_ls = label_subparsers.add_parser("ls", help="List all labels")
+    label_ls.add_argument("--json", action="store_true", help="Output result as JSON")
     
     label_add = label_subparsers.add_parser("add", help="Add a new label", epilog="Syntax: gsd label add <name> [top|bottom|before:<name>|after:<name>]")
     label_add.add_argument("name", nargs="+", help="Label name and modifiers (e.g. @urgent top)")
@@ -1631,11 +2088,32 @@ def main():
     label_mod.add_argument("name", help="Target label name")
     label_mod.add_argument("text", nargs=argparse.REMAINDER, help="Modifications (e.g. 'newname top')")
 
+    # The 'help' command
+    help_parser = subparsers.add_parser("help", help="Show help for gsd or a specific subcommand")
+    help_parser.add_argument("topic", nargs="*", help="Subcommand to show help for (e.g. 'add', 'proj rm')")
+
     args = parser.parse_args()
 
     try:
-        if args.command == "ls":
+        if args.command == "help":
+            if not args.topic:
+                parser.print_help()
+            else:
+                cmd_name = args.topic[0]
+                if cmd_name not in subparsers.choices:
+                    print(f"Error: Unknown command '{cmd_name}'.")
+                    parser.print_help()
+                    sys.exit(1)
+                if len(args.topic) >= 2 and cmd_name == "proj" and args.topic[1] in proj_subparsers.choices:
+                    proj_subparsers.choices[args.topic[1]].print_help()
+                elif len(args.topic) >= 2 and cmd_name in ["label", "context"] and args.topic[1] in label_subparsers.choices:
+                    label_subparsers.choices[args.topic[1]].print_help()
+                else:
+                    subparsers.choices[cmd_name].print_help()
+        elif args.command == "ls":
             cmd_ls(args, subparsers.choices["ls"])
+        elif args.command == "show":
+            cmd_show(args, subparsers.choices["show"])
         elif args.command == "add":
             cmd_add(args, subparsers.choices["add"])
         elif args.command == "do":

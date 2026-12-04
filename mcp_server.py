@@ -151,8 +151,15 @@ def execute_gsd_cli(command_args: list, username: str = None) -> str:
     Execute GTD/GSD CLI command(s) directly as if typed in the terminal.
     'username' is optional if the server is already configured with a default user via environment variables.
     'command_args' can be a single command (list of strings) OR a batch of commands (list of lists of strings).
-    Single Example: ['add', 'Fix bug', '#work', '@urgent', 'p1', 'due', 'tomorrow']
-    Batch Example: [['proj', 'mod', 'OldProj', 'NewProj'], ['mod', 'abcd1234', '+@calls'], ['ls']]
+    Examples:
+      Single:   ['add', 'Fix bug', '#work', '@urgent', 'p1', 'due:2026-12-15', '--json']
+      Inspect:  ['show', 'abcd1234', '--json'] or ['ls', '#work & p1', '--json']
+      Dry-run:  ['mod', 'abcd1234', 'p1', 'due none', '--dry-run']
+      Multi-ID: ['do', 'abcd1234,efgh5678', '--json'] or ['rm', 'abcd1234,efgh5678']
+      Projects: ['proj', 'ls', '--ids', '--json'] or ['proj', 'rm', 'OldProj', '--force']
+      Help:     ['help', 'mod']
+      Batch:    [['proj', 'mod', 'OldProj', 'NewProj'], ['mod', 'abcd1234', '+@calls'], ['ls', '--json']]
+    Non-zero CLI exit codes are appended as '[exit code N]'.
     """
     try:
         env = os.environ.copy()
