@@ -1,7 +1,7 @@
 // GSD service worker — caches the static app shell for instant, offline-capable
 // loads. API and audio requests are always kept live (never intercepted).
 // Bump CACHE on future asset changes.
-const CACHE = 'gsd-v2';
+const CACHE = 'gsd-v3';
 const CORE = ['/', 'index.html', 'manifest.json', 'favicon.png',
   'icons/icon-512.png',
   'vendor/tailwindcss.js', 'vendor/remixicon.css', 'vendor/remixicon.woff2',

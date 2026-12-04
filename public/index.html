@@ -36,8 +36,13 @@
         /* Keep the FAB clear of the gesture bar on notched devices */
         #fab-add-task { bottom: calc(1.5rem + env(safe-area-inset-bottom, 0px)); }
 
-        ::-webkit-scrollbar { width: 8px; }
-        ::-webkit-scrollbar-thumb { background: #e5e5e5; border-radius: 4px; }
+        /* Only style the scrollbar on precision-pointer (desktop) devices.
+           Touch devices keep the native overlay scrollbar, which auto-hides —
+           styling ::-webkit-scrollbar would force a permanent one. */
+        @media (pointer: fine) {
+            ::-webkit-scrollbar { width: 8px; }
+            ::-webkit-scrollbar-thumb { background: #e5e5e5; border-radius: 4px; }
+        }
         body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
         
         /* Drag & Drop Styles */

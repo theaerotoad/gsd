@@ -36,6 +36,23 @@ class UIRenderer {
         this.indicator.className = "fixed h-1 bg-blue-500 rounded pointer-events-none z-50 hidden transition-all duration-75 shadow-lg opacity-80";
         document.body.appendChild(this.indicator);
     }
+
+    // Reuse the app-wide toast for consistent in-app feedback
+    showToast(message) {
+        const toast = document.getElementById('toast-notification');
+        const msgEl = document.getElementById('toast-message');
+        if (!toast || !msgEl) return;
+
+        msgEl.textContent = message;
+        toast.classList.remove('opacity-0');
+        toast.classList.add('opacity-100');
+
+        if (this.toastTimer) clearTimeout(this.toastTimer);
+        this.toastTimer = setTimeout(() => {
+            toast.classList.remove('opacity-100');
+            toast.classList.add('opacity-0');
+        }, 3000);
+    }
     
     // Setup Header Actions (Filter and Archive)
     setupHeaderActions() {
@@ -76,7 +93,7 @@ class UIRenderer {
     async handleArchive() {
         const tasks = await dbLocal.query("SELECT id FROM items WHERE checked = 1 AND IFNULL(is_deleted, 0) = 0 AND IFNULL(is_archived, 0) = 0");
         
-        if(tasks.length === 0) return alert("No completed tasks found.");
+        if(tasks.length === 0) return this.showToast("No completed tasks to archive");
         
         Managers.showConfirm(`Archive ${tasks.length} completed tasks?`, async () => {
              for(const t of tasks) {
