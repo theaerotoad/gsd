@@ -245,3 +245,38 @@ class TestRRuleMapper:
         assert "FREQ=YEARLY" in rrule
         assert "BYMONTH=1" in rrule
         assert "BYMONTHDAY=22" in rrule
+
+
+class TestDueColon:
+    REF_DATE = datetime(2026, 12, 4, 12, 0, 0)
+
+    def test_due_colon_iso(self):
+        res = parse("Meet due:2026-12-15", ref_date=self.REF_DATE)
+        assert res["title"] == "Meet"
+        assert res["due_date"] is not None
+        assert res["due_date"].strftime("%Y-%m-%d") == "2026-12-15"
+
+    def test_due_colon_tomorrow(self):
+        res = parse("Meet due:tomorrow", ref_date=self.REF_DATE)
+        assert res["title"] == "Meet"
+        assert res["due_date"] is not None
+        assert res["due_date"].strftime("%Y-%m-%d") == "2026-12-05"
+
+    @pytest.mark.parametrize("text", ["due none", "due:clear", "no due date"])
+    def test_clear_due_variants(self, text):
+        res = parse(text, ref_date=self.REF_DATE)
+        assert res["clear_due_date"] is True
+        assert res["meta"]["unparsed"] == ""
+
+    def test_unparsed_leftover_text(self):
+        res = parse("Business p2", ref_date=self.REF_DATE)
+        assert res["priority"] == 2
+        assert res["meta"]["unparsed"] == "Business"
+
+    def test_unparsed_empty_when_all_consumed(self):
+        res = parse("+@x -@y p1 due tomorrow", ref_date=self.REF_DATE)
+        assert res["priority"] == 1
+        assert "x" in res["label_add"]
+        assert "y" in res["label_remove"]
+        assert res["due_date"] is not None
+        assert res["meta"]["unparsed"] == ""

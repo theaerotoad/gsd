@@ -123,6 +123,15 @@ def generate_rrule(intent, start_date):
 
 def simple_search_dates(text, ref_date):
     matches = []
+    # 0. ISO Date (YYYY-MM-DD)
+    m = re.search(r'\b(\d{4}-\d{2}-\d{2})\b', text)
+    if m:
+        try:
+            d = datetime.strptime(m.group(1), '%Y-%m-%d')
+            matches.append((m.group(0), d))
+        except ValueError:
+            pass
+
     # 1. Standalone
     m = re.search(r'\b(today|tomorrow|yesterday|tonight)\b', text, re.IGNORECASE)
     if m:
@@ -211,12 +220,15 @@ def parse(text, ref_date=None, **kwargs):
     text = re.sub(r'(?:^|\s)[+-]?@(\w[\w-]*)', ' ', text)
     text = re.sub(r'\s+', ' ', text).strip()
     
+    # Rewrite explicit due:<value> into "due <value>" before clear/date parsing
+    text = re.sub(r'(?i)(?<!\S)due:(?=\S)', 'due ', text)
+
     clear_due_date = False
-    clear_match = re.search(r'\b(no due date|remove due date|clear due date)\b', text, re.IGNORECASE)
+    clear_match = re.search(r'\b(no due date|remove due date|clear due date|due\s+(?:none|clear))\b', text, re.IGNORECASE)
     if clear_match:
         clear_due_date = True
         text = text[:clear_match.start()] + ' ' + text[clear_match.end():]
-        text = text.strip()
+        text = re.sub(r'\s+', ' ', text).strip()
 
     parent_id = None
     clear_parent = False
@@ -249,6 +261,8 @@ def parse(text, ref_date=None, **kwargs):
         text = text[:order_rel_match.start()] + ' ' + text[order_rel_match.end():]
         text = text.strip()
 
+    text = re.sub(r'\s+', ' ', text).strip()
+
     trigger_match = re.search(r'\b(on|due|every|today|tomorrow|next|starting|starts|this|last)\b', text, re.IGNORECASE)
     if not trigger_match and not clear_due_date and not parent_match and not order_match and not order_rel_match:
         return {
@@ -265,7 +279,7 @@ def parse(text, ref_date=None, **kwargs):
             'order_before': order_before,
             'order_after': order_after,
             'clear_due_date': clear_due_date,
-            'meta': {'original': original_text, 'date_text_matches': []}
+            'meta': {'original': original_text, 'date_text_matches': [], 'unparsed': text}
         }
 
     recurrence = extract_recurrence_intent(text)
@@ -286,20 +300,29 @@ def parse(text, ref_date=None, **kwargs):
     
     for match_text, parsed_date in dates_found:
         first_word = match_text.lower().split()[0]
+        idx = text_to_parse_for_date.find(match_text)
         if first_word in triggers:
+            if idx > 0:
+                prefix_text = text_to_parse_for_date[:idx].strip()
+                if prefix_text and prefix_text.split()[-1].lower() == 'due':
+                    start_idx = text_to_parse_for_date.lower().rfind('due', 0, idx)
+                    if start_idx != -1:
+                        full_match = text_to_parse_for_date[start_idx : idx + len(match_text)]
+                        valid_matches.append({'text': full_match, 'date': parsed_date})
+                        continue
             valid_matches.append({'text': match_text, 'date': parsed_date})
             continue
             
-        idx = text_to_parse_for_date.find(match_text)
         if idx > 0:
             prefix_text = text_to_parse_for_date[:idx].strip()
             if prefix_text:
                 prev_word = prefix_text.split()[-1].lower()
                 if prev_word in triggers:
-                    start_idx = text_to_parse_for_date.find(prev_word, max(0, idx - len(prev_word) - 5))
-                    full_match = text_to_parse_for_date[start_idx : idx + len(match_text)]
-                    valid_matches.append({'text': full_match, 'date': parsed_date})
-                    continue
+                    start_idx = text_to_parse_for_date.lower().rfind(prev_word, 0, idx)
+                    if start_idx != -1:
+                        full_match = text_to_parse_for_date[start_idx : idx + len(match_text)]
+                        valid_matches.append({'text': full_match, 'date': parsed_date})
+                        continue
 
     date_token = valid_matches[0] if valid_matches else None
     
@@ -348,12 +371,13 @@ def parse(text, ref_date=None, **kwargs):
         
     clean_title = re.sub(r'\s+', ' ', clean_title).strip()
     
-    connectors = ['starting', 'starts', 'start', 'from', 'at', 'on', 'of', 'by', 'due', 'every']
-    pattern = re.compile(r'\s+(' + '|'.join(connectors) + r')$', re.IGNORECASE)
-    prev = None
-    while clean_title != prev:
-        prev = clean_title
-        clean_title = pattern.sub('', clean_title).strip()
+    if matches_to_remove:
+        connectors = ['starting', 'starts', 'start', 'from', 'at', 'on', 'of', 'by', 'due', 'every']
+        pattern = re.compile(r'(?:^|\s+)(' + '|'.join(connectors) + r')$', re.IGNORECASE)
+        prev = None
+        while clean_title != prev:
+            prev = clean_title
+            clean_title = pattern.sub('', clean_title).strip()
         
     return {
         'title': clean_title,
@@ -371,6 +395,7 @@ def parse(text, ref_date=None, **kwargs):
         'clear_due_date': clear_due_date,
         'meta': {
             'original': original_text,
-            'date_text_matches': [m[2] for m in matches_to_remove]
+            'date_text_matches': [m[2] for m in matches_to_remove],
+            'unparsed': clean_title
         }
     }

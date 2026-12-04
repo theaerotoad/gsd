@@ -135,3 +135,13 @@ def test_mcp_execute_gsd_cli_batch(mock_run):
     assert "--- Command [2/3]: add Task 1 #NewProject ---" in res
     assert "--- Command [3/3]: ls ---" in res
     assert res.count("Success") == 3
+
+
+@patch('mcp_server.subprocess.run')
+def test_execute_gsd_cli_exit_code(mock_run):
+    mock_run.return_value.stdout = "Error: No task found"
+    mock_run.return_value.stderr = ""
+    mock_run.return_value.returncode = 1
+
+    res = mcp_server.execute_gsd_cli(['rm', 'deadbeef'], username='alice')
+    assert res.endswith("[exit code 1]")

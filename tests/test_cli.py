@@ -417,7 +417,9 @@ class TestCliCommands:
         
         # Ambiguous flat name
         args = Namespace(text="Do thing #subwork", command="add")
-        gsd.cmd_add(args)
+        with pytest.raises(SystemExit) as exc:
+            gsd.cmd_add(args)
+        assert exc.value.code == 1
         
         # Verify it safely aborted without making sync changes
         mock_client.sync_commands.assert_not_called()
@@ -611,7 +613,9 @@ class TestCliCommands:
         mock_client.get_cached_metadata.return_value = {"projects": [], "labels": []}
         
         args = Namespace(command="proj", proj_cmd="rm", name="inbox")
-        gsd.cmd_proj(args)
+        with pytest.raises(SystemExit) as exc:
+            gsd.cmd_proj(args)
+        assert exc.value.code == 1
         
         # Verify it safely aborted without making sync changes
         mock_client.sync_commands.assert_not_called()

@@ -4,6 +4,7 @@ import argparse
 import uuid
 import os
 import re
+import requests
 from datetime import datetime
 from cli.api_client import ApiClient
 from cli.query_compiler import QueryCompiler, QueryError
@@ -28,6 +29,9 @@ class GSDParser(argparse.ArgumentParser):
         sys.exit(2)
 
 def resolve_item(client, short_id, user_id):
+    if len(short_id.strip()) < 4:
+        print("Error: ID must be at least 4 characters")
+        return None
     # Prevent SQL injection via short_id
     safe_short = short_id.replace("'", "").replace("%", "")
     
@@ -152,13 +156,13 @@ def cmd_add(args, parser=None):
         user_id = client.login()
     except Exception as e:
         print(f"Error authenticating: {e}")
-        return
+        sys.exit(3)
 
     text = " ".join(args.text).strip() if isinstance(args.text, list) else str(args.text or "").strip()
     if not text:
         print("\nError: Task description is required.\n")
         if parser: parser.print_help()
-        return
+        sys.exit(1)
 
     parsed = parse(text)
     commands = []
@@ -169,7 +173,7 @@ def cmd_add(args, parser=None):
     if parsed.get('project_name'):
         resolved_proj = get_project_id(client, parsed['project_name'], commands)
         if resolved_proj is False:
-            return
+            sys.exit(1)
         if resolved_proj:
             proj_id = resolved_proj
     
@@ -270,6 +274,12 @@ def cmd_add(args, parser=None):
         # Invalidate cache if we added projects/labels so the next run pulls the new ones
         if len(commands) > 1 and os.path.exists(Config.CACHE_FILE):
             os.remove(Config.CACHE_FILE)
+
+        for c in commands:
+            if c['type'] == 'project_add':
+                print(f"NEW project created: #{c['args']['name']}")
+            elif c['type'] == 'label_add':
+                print(f"NEW label created: @{c['args']['name']}")
             
         details = []
         if parsed.get('priority') is not None:
@@ -290,12 +300,13 @@ def cmd_add(args, parser=None):
             print(f"Added task {item_id[:8]}: '{parsed['title']}'")
     except Exception as e:
         print(f"Error adding task: {e}")
+        sys.exit(3)
 
 def cmd_do(args, parser=None):
     client = ApiClient()
     user_id = client.login()
     full_id = resolve_short_id(client, args.id, user_id)
-    if not full_id: return
+    if not full_id: sys.exit(1)
     
     client.sync_commands([{
         "type": "item_complete",
@@ -308,7 +319,7 @@ def cmd_undo(args, parser=None):
     client = ApiClient()
     user_id = client.login()
     full_id = resolve_short_id(client, args.id, user_id)
-    if not full_id: return
+    if not full_id: sys.exit(1)
     
     client.sync_commands([{
         "type": "item_uncomplete",
@@ -323,7 +334,7 @@ def cmd_mod(args, parser=None):
         user_id = client.login()
     except Exception as e:
         print(f"Error authenticating: {e}")
-        return
+        sys.exit(3)
 
     raw_str = " ".join([args.id] + args.text).strip()
     
@@ -332,7 +343,7 @@ def cmd_mod(args, parser=None):
     if not m:
         print("\nError: Could not parse IDs and modification text. Format: gsd mod id1, id2 +@label p1\n")
         if parser: parser.print_help()
-        return
+        sys.exit(1)
         
     ids_str = m.group(1)
     mod_text = m.group(2) or ""
@@ -340,7 +351,7 @@ def cmd_mod(args, parser=None):
     if not mod_text.strip():
         print("\nError: Modifications text is required.\n")
         if parser: parser.print_help()
-        return
+        sys.exit(1)
         
     short_ids = [s.strip() for s in ids_str.split(',')]
     
@@ -349,10 +360,15 @@ def cmd_mod(args, parser=None):
     for sid in short_ids:
         item = resolve_item(client, sid, user_id)
         if not item:
-            return
+            sys.exit(1)
         items.append(item)
     
     parsed = parse(mod_text)
+    unparsed = parsed.get('meta', {}).get('unparsed', '').strip()
+    if unparsed:
+        print(f"Error: Didn't understand '{unparsed}'. Nothing changed. Use 'gsd edit <id> <title>' to change the title.")
+        sys.exit(1)
+
     commands = []
     
     # Pre-compute shared attributes (Project, Due Date, Priority)
@@ -366,7 +382,7 @@ def cmd_mod(args, parser=None):
     if parsed.get('project_name'):
         resolved_proj = get_project_id(client, parsed['project_name'], commands)
         if resolved_proj is False:
-            return
+            sys.exit(1)
         if resolved_proj:
             shared_update_args['project_id'] = resolved_proj
     
@@ -408,10 +424,15 @@ def cmd_mod(args, parser=None):
         
     remove_label_names = [ln.lower() for ln in parsed.get('label_remove', [])]
     
-    # Fetch latest metadata after any potential auto-refreshes in get_label_id/get_project_id
-    metadata = client.get_cached_metadata()
+    # Fetch fresh metadata plus any projects/labels created in this call
+    metadata = client.get_cached_metadata(force_refresh=True)
     label_id_to_name = {l['id']: l['name'] for l in metadata.get('labels', [])}
     project_id_to_name = {p['id']: p['name'] for p in metadata.get('projects', [])}
+    for c in commands:
+        if c['type'] == 'project_add':
+            project_id_to_name[c['args']['id']] = c['args']['name']
+        elif c['type'] == 'label_add':
+            label_id_to_name[c['args']['id']] = c['args']['name']
     diffs = []
     
     for item in items:
@@ -500,6 +521,27 @@ def cmd_mod(args, parser=None):
                 
         if labels_changed:
             update_args['label_ids'] = list(label_ids)
+
+        # Strip unchanged fields so no-op updates don't emit empty commands
+        if 'priority' in update_args and update_args['priority'] == item.get('priority'):
+            del update_args['priority']
+        if 'project_id' in update_args and update_args['project_id'] == item.get('project_id'):
+            del update_args['project_id']
+        if 'parent_id' in update_args and (update_args['parent_id'] or None) == (item.get('parent_id') or None):
+            del update_args['parent_id']
+        if 'child_order' in update_args and update_args['child_order'] == item.get('child_order'):
+            del update_args['child_order']
+        if 'due_date' in update_args:
+            old_due_day = item.get('due_date')[:10] if item.get('due_date') else None
+            new_due_day = update_args['due_date'][:10] if update_args.get('due_date') else None
+            old_rrule = item.get('rrule') or None
+            new_rrule = update_args.get('rrule') or None
+            old_due_str = item.get('due_string') or None
+            new_due_str = update_args.get('due_string') or None
+            if old_due_day == new_due_day and old_rrule == new_rrule and old_due_str == new_due_str:
+                del update_args['due_date']
+                update_args.pop('due_string', None)
+                update_args.pop('rrule', None)
             
         # Check if any changes were made beyond the 'id'
         if len(update_args) > 1:
@@ -518,6 +560,8 @@ def cmd_mod(args, parser=None):
                 new_due = update_args['due_date'][:10] if update_args.get('due_date') else 'None'
                 if old_due != new_due:
                     item_diff.append(f"Due Date [{old_due} -> {new_due}]")
+            if 'rrule' in update_args and (update_args.get('rrule') or None) != (item.get('rrule') or None):
+                item_diff.append(f"Recurrence [{item.get('rrule') or 'None'} -> {update_args.get('rrule') or 'None'}]")
                     
             if 'project_id' in update_args and update_args['project_id'] != item.get('project_id'):
                 old_p = project_id_to_name.get(item.get('project_id'), 'Inbox')
@@ -528,6 +572,9 @@ def cmd_mod(args, parser=None):
                 old_parent = item.get('parent_id')[:8] if item.get('parent_id') else 'None'
                 new_parent = update_args['parent_id'][:8] if update_args.get('parent_id') else 'None'
                 item_diff.append(f"Parent [{old_parent} -> {new_parent}]")
+
+            if 'child_order' in update_args and update_args['child_order'] != item.get('child_order'):
+                item_diff.append(f"Order [{item.get('child_order', 0)} -> {update_args['child_order']}]")
                 
             if labels_changed:
                 old_labels = item.get('current_labels')
@@ -551,14 +598,18 @@ def cmd_mod(args, parser=None):
             client.sync_commands(commands)
             if any(c['type'] in ['project_add', 'label_add'] for c in commands) and os.path.exists(Config.CACHE_FILE):
                 os.remove(Config.CACHE_FILE)
+            for c in commands:
+                if c['type'] == 'project_add':
+                    print(f"NEW project created: #{c['args']['name']}")
+                elif c['type'] == 'label_add':
+                    print(f"NEW label created: @{c['args']['name']}")
             if diffs:
                 print("\n".join(diffs))
-            else:
-                print(f"Tasks updated: {', '.join(sid[:8] for sid in short_ids)}")
         except Exception as e:
             print(f"Error updating task: {e}")
+            sys.exit(3)
     else:
-        print("No modifications detected.")
+        print("No changes (values already set).")
 
 def cmd_edit(args, parser=None):
     client = ApiClient()
@@ -566,16 +617,16 @@ def cmd_edit(args, parser=None):
         user_id = client.login()
     except Exception as e:
         print(f"Error authenticating: {e}")
-        return
+        sys.exit(3)
         
     text = " ".join(args.text).strip() if isinstance(args.text, list) else str(args.text or "").strip()
     if not text:
         print("\nError: New title is required.\n")
         if parser: parser.print_help()
-        return
+        sys.exit(1)
         
     full_id = resolve_short_id(client, args.id, user_id)
-    if not full_id: return
+    if not full_id: sys.exit(1)
     
     client.sync_commands([{
         "type": "item_update",
@@ -589,7 +640,7 @@ def cmd_rm(args, parser=None):
     client = ApiClient()
     user_id = client.login()
     full_id = resolve_short_id(client, args.id, user_id)
-    if not full_id: return
+    if not full_id: sys.exit(1)
     
     client.sync_commands([{
         "type": "item_delete",
@@ -604,18 +655,18 @@ def cmd_archive(args, parser=None):
         user_id = client.login()
     except Exception as e:
         print(f"Error authenticating: {e}")
-        return
+        sys.exit(3)
         
     query = f"SELECT id FROM items WHERE checked = 1 AND IFNULL(is_deleted, 0) = 0 AND IFNULL(is_archived, 0) = 0 AND (added_by_uid = '{user_id}' OR project_id IN (SELECT project_id FROM collaborators WHERE user_id = '{user_id}'))"
     try:
         res = client.query(query)
     except Exception as e:
         print(f"Error querying backend: {e}")
-        return
+        sys.exit(3)
         
     if isinstance(res, dict) and "error" in res:
         print(f"API Error: {res['error']}")
-        return
+        sys.exit(3)
         
     if not res:
         print("No completed tasks found to archive.")
@@ -634,6 +685,7 @@ def cmd_archive(args, parser=None):
         print(f"Archived {len(commands)} completed tasks.")
     except Exception as e:
         print(f"Error archiving tasks: {e}")
+        sys.exit(3)
 
 
 def cmd_proj(args, parser=None):
@@ -642,7 +694,7 @@ def cmd_proj(args, parser=None):
         user_id = client.login()
     except Exception as e:
         print(f"Error authenticating: {e}")
-        return
+        sys.exit(3)
 
     SYSTEM_INBOX_ID = '00000000-0000-0000-0000-000000000000'
     action = args.proj_cmd
@@ -702,14 +754,14 @@ def cmd_proj(args, parser=None):
         text = " ".join(args.name).strip() if isinstance(args.name, list) else str(args.name).strip()
         if not text:
             print("Error: Project name is required.")
-            return
+            sys.exit(1)
             
         parsed = parse(text)
         name = parsed['title'].replace('#', '')
         
         if name.lower() == 'inbox':
             print("Error: Cannot create a project named 'Inbox'.")
-            return
+            sys.exit(1)
             
         parent_id = None
         if args.parent:
@@ -720,8 +772,8 @@ def cmd_proj(args, parser=None):
             
         if parent_id == SYSTEM_INBOX_ID:
             print("Error: Inbox cannot have sub-projects.")
-            return
-        if parent_id is False: return # Ambiguous
+            sys.exit(1)
+        if parent_id is False: sys.exit(1) # Ambiguous
             
         proj_id = str(uuid.uuid4())
         cmd = {
@@ -786,16 +838,17 @@ def cmd_proj(args, parser=None):
             print(f"Project '{name}' created.{details_str}")
         except Exception as e:
             print(f"Error creating project: {e}")
+            sys.exit(3)
 
     elif action == "rm":
         proj_id = get_project_id(client, args.name)
         if proj_id == SYSTEM_INBOX_ID:
             print("Error: Cannot delete Inbox.")
-            return
-        if proj_id is False: return
+            sys.exit(1)
+        if proj_id is False: sys.exit(1)
         if not proj_id:
             print(f"Error: Project '{args.name}' not found.")
-            return
+            sys.exit(1)
             
         affected_subprojs = len([p for p in projects if p.get('parent_id') == proj_id])
         affected_tasks = 0
@@ -827,22 +880,23 @@ def cmd_proj(args, parser=None):
                 print(f"Project '{args.name}' deleted.")
         except Exception as e:
             print(f"Error deleting project: {e}")
+            sys.exit(3)
 
     elif action == "mod":
         target = get_project_id(client, args.name)
         if target == SYSTEM_INBOX_ID:
             print("Error: Cannot modify Inbox.")
-            return
-        if target is False: return
+            sys.exit(1)
+        if target is False: sys.exit(1)
         if not target:
             print(f"Error: Project '{args.name}' not found.")
-            return
+            sys.exit(1)
 
         text = " ".join(args.text).strip()
         if not text:
             print("\nError: Modifications text is required.\n")
             if parser: parser.print_help()
-            return
+            sys.exit(1)
         parsed = parse(text)
         commands = []
         update_args = {"id": target}
@@ -859,8 +913,8 @@ def cmd_proj(args, parser=None):
             new_parent_id = get_project_id(client, parsed['parent_id'])
             if new_parent_id == SYSTEM_INBOX_ID:
                 print("Error: Inbox cannot have sub-projects.")
-                return
-            if new_parent_id is False: return
+                sys.exit(1)
+            if new_parent_id is False: sys.exit(1)
             if new_parent_id: update_args['parent_id'] = new_parent_id
 
         # Sibling Reordering
@@ -924,6 +978,7 @@ def cmd_proj(args, parser=None):
                     print(f"Project updated.")
             except Exception as e:
                 print(f"Error updating project: {e}")
+                sys.exit(3)
         else:
             print("No modifications detected.")
 
@@ -933,7 +988,7 @@ def cmd_label(args, parser=None):
         user_id = client.login()
     except Exception as e:
         print(f"Error authenticating: {e}")
-        return
+        sys.exit(3)
 
     action = args.label_cmd
     metadata = client.get_cached_metadata(force_refresh=(action == "ls"))
@@ -970,7 +1025,7 @@ def cmd_label(args, parser=None):
         text = " ".join(args.name).strip() if isinstance(args.name, list) else str(args.name).strip()
         if not text:
             print("Error: Label name is required.")
-            return
+            sys.exit(1)
             
         parsed = parse(text)
         name = parsed['title'].replace('@', '').strip()
@@ -980,7 +1035,7 @@ def cmd_label(args, parser=None):
         l_id = get_label_id(client, name)
         if l_id:
             print(f"Error: Label '@{name}' already exists.")
-            return
+            sys.exit(1)
             
         l_id = str(uuid.uuid4())
         cmd = {
@@ -1037,13 +1092,14 @@ def cmd_label(args, parser=None):
             print(f"Label '@{name}' created.{details_str}")
         except Exception as e:
             print(f"Error creating label: {e}")
+            sys.exit(3)
 
     elif action == "rm":
         name = args.name.replace('@', '')
         l_id = get_label_id(client, name)
         if not l_id:
             print(f"Error: Label '@{name}' not found.")
-            return
+            sys.exit(1)
             
         affected_tasks = 0
         try:
@@ -1068,13 +1124,14 @@ def cmd_label(args, parser=None):
                 print(f"Label '@{name}' deleted.")
         except Exception as e:
             print(f"Error deleting label: {e}")
+            sys.exit(3)
 
     elif action == "mod":
         name = args.name.replace('@', '')
         l_id = get_label_id(client, name)
         if not l_id:
             print(f"Error: Label '@{name}' not found.")
-            return
+            sys.exit(1)
 
         target_obj = next((l for l in labels if l['id'] == l_id), None)
 
@@ -1082,7 +1139,7 @@ def cmd_label(args, parser=None):
         if not text:
             print("\nError: Modifications text is required.\n")
             if parser: parser.print_help()
-            return
+            sys.exit(1)
         parsed = parse(text)
         commands = []
         update_args = {"id": l_id}
@@ -1149,6 +1206,7 @@ def cmd_label(args, parser=None):
                     print(f"Label updated.")
             except Exception as e:
                 print(f"Error updating label: {e}")
+                sys.exit(3)
         else:
             print("No modifications detected.")
 
@@ -1163,7 +1221,7 @@ def cmd_ls(args, parser=None):
         user_id = client.login()
     except Exception as e:
         print(f"Error authenticating: {e}")
-        return
+        sys.exit(3)
 
     compiler = QueryCompiler()
     compiler.set_context(user_id)
@@ -1199,11 +1257,11 @@ def cmd_ls(args, parser=None):
         results = client.query(final_sql)
     except Exception as e:
         print(f"Error querying backend: {e}")
-        return
+        sys.exit(3)
         
     if isinstance(results, dict) and "error" in results:
         print(f"API Error: {results['error']}")
-        return
+        sys.exit(3)
 
     # Build Tree Structure
     tasks_by_id = {row['id']: dict(row, children=[]) for row in results}
@@ -1373,8 +1431,8 @@ def main():
     ls_parser.add_argument("--flat", action="store_true", help="Display tasks in a flat list without grouping by project")
     
     # The 'add' command
-    add_parser = subparsers.add_parser("add", help="Add a new task using natural language", epilog="Syntax: gsd add <description> [#project] [@label] [p1-p4] [due:<date>] [recurrence]")
-    add_parser.add_argument("text", nargs=argparse.REMAINDER, help="Task description (e.g. 'Buy milk #groceries p2 due tomorrow')")
+    add_parser = subparsers.add_parser("add", help="Add a new task using natural language", epilog="Syntax: gsd add <description> [#project] [@label] [p1-p4] [due:<date>|due none] [recurrence]")
+    add_parser.add_argument("text", nargs=argparse.REMAINDER, help="Task description (e.g. 'Buy milk #groceries p2 due:2026-12-15')")
     
     # The 'do' command
     do_parser = subparsers.add_parser("do", help="Mark a task as complete")
@@ -1392,9 +1450,9 @@ def main():
     archive_parser = subparsers.add_parser("archive", help="Archive all completed tasks")
     
     # The 'mod' command
-    mod_parser = subparsers.add_parser("mod", help="Modify attributes on one or more tasks", epilog="Syntax: gsd mod <id1,id2> [+@add_label] [-@rm_label] [p1-p4] [due:<date>] [parent:<id>] [top|bottom|before:<id>|after:<id>]")
+    mod_parser = subparsers.add_parser("mod", help="Modify attributes on one or more tasks", epilog="Syntax: gsd mod <id1,id2> [+@add_label] [-@rm_label] [p1-p4] [due:<date>|due none] [parent:<id>] [top|bottom|before:<id>|after:<id>]")
     mod_parser.add_argument("id", help="Task ID(s) (comma-separated short UUIDs)")
-    mod_parser.add_argument("text", nargs=argparse.REMAINDER, help="Modifications (e.g. '+@urgent -@calls p1 due tomorrow')")
+    mod_parser.add_argument("text", nargs=argparse.REMAINDER, help="Modifications (e.g. '+@urgent -@calls p1 due:2026-12-15' or 'due none')")
     
     # The 'edit' command
     edit_parser = subparsers.add_parser("edit", help="Edit the text/title of a task", epilog="Syntax: gsd edit <id> <new title>")
@@ -1435,27 +1493,33 @@ def main():
     label_mod.add_argument("text", nargs=argparse.REMAINDER, help="Modifications (e.g. 'newname top')")
 
     args = parser.parse_args()
-    
-    if args.command == "ls":
-        cmd_ls(args, subparsers.choices["ls"])
-    elif args.command == "add":
-        cmd_add(args, subparsers.choices["add"])
-    elif args.command == "do":
-        cmd_do(args, subparsers.choices["do"])
-    elif args.command == "undo":
-        cmd_undo(args, subparsers.choices["undo"])
-    elif args.command == "rm":
-        cmd_rm(args, subparsers.choices["rm"])
-    elif args.command == "archive":
-        cmd_archive(args, subparsers.choices["archive"])
-    elif args.command == "mod":
-        cmd_mod(args, subparsers.choices["mod"])
-    elif args.command == "edit":
-        cmd_edit(args, subparsers.choices["edit"])
-    elif args.command == "proj":
-        cmd_proj(args, proj_subparsers.choices[args.proj_cmd] if args.proj_cmd else subparsers.choices["proj"])
-    elif args.command in ["label", "context"]:
-        cmd_label(args, label_subparsers.choices[args.label_cmd] if args.label_cmd else subparsers.choices[args.command])
+
+    try:
+        if args.command == "ls":
+            cmd_ls(args, subparsers.choices["ls"])
+        elif args.command == "add":
+            cmd_add(args, subparsers.choices["add"])
+        elif args.command == "do":
+            cmd_do(args, subparsers.choices["do"])
+        elif args.command == "undo":
+            cmd_undo(args, subparsers.choices["undo"])
+        elif args.command == "rm":
+            cmd_rm(args, subparsers.choices["rm"])
+        elif args.command == "archive":
+            cmd_archive(args, subparsers.choices["archive"])
+        elif args.command == "mod":
+            cmd_mod(args, subparsers.choices["mod"])
+        elif args.command == "edit":
+            cmd_edit(args, subparsers.choices["edit"])
+        elif args.command == "proj":
+            cmd_proj(args, proj_subparsers.choices[args.proj_cmd] if args.proj_cmd else subparsers.choices["proj"])
+        elif args.command in ["label", "context"]:
+            cmd_label(args, label_subparsers.choices[args.label_cmd] if args.label_cmd else subparsers.choices[args.command])
+    except requests.RequestException as e:
+        print(f"Backend error: {e}")
+        sys.exit(3)
+
+    sys.exit(0)
 
 if __name__ == "__main__":
     main()

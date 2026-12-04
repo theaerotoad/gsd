@@ -183,7 +183,12 @@ def execute_gsd_cli(command_args: list, username: str = None) -> str:
                 output += "\n" + result.stderr.strip()
                 
             if not output:
-                output = "Command executed successfully (no output)."
+                if isinstance(result.returncode, int) and result.returncode != 0:
+                    output = f"[exit code {result.returncode}]"
+                else:
+                    output = "Command executed successfully (no output)."
+            elif isinstance(result.returncode, int) and result.returncode != 0:
+                output += f"\n[exit code {result.returncode}]"
                 
             if len(commands) > 1:
                 cmd_str = " ".join(cmd_args)
