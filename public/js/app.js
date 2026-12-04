@@ -327,7 +327,11 @@ const App = {
         const hamburger = document.getElementById('hamburger-btn');
         const closeSidebarBtn = document.getElementById('sidebar-close-btn');
 
-        if (hamburger) hamburger.onclick = () => this.toggleSidebar(!document.getElementById('sidebar').classList.contains('-translate-x-full'));
+        if (hamburger) hamburger.onclick = () => {
+            const sidebarEl = document.getElementById('sidebar');
+            const isOpen = !sidebarEl.classList.contains('-translate-x-full');
+            this.toggleSidebar(!isOpen);
+        };
         if (closeSidebarBtn) closeSidebarBtn.onclick = () => this.toggleSidebar(false);
 
         // On mobile, tap anywhere outside the open sidebar to dismiss it
@@ -929,3 +933,7 @@ const App = {
 };
 
 document.addEventListener('DOMContentLoaded', () => App.init());
+
+// Build marker: check `window.appVersion` in the console to confirm which
+// copy of app.js the page actually loaded (diagnoses stale SW cache).
+window.appVersion = '2024-07-gsd-v8';
