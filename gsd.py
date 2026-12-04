@@ -9,6 +9,7 @@ from datetime import datetime
 from cli.api_client import ApiClient
 from cli.query_compiler import QueryCompiler, QueryError
 from cli.nlp_processor import parse
+from cli.recurrence import next_occurrence, spawned_item_id
 from cli.config import Config
 
 
@@ -305,27 +306,74 @@ def cmd_add(args, parser=None):
 def cmd_do(args, parser=None):
     client = ApiClient()
     user_id = client.login()
-    full_id = resolve_short_id(client, args.id, user_id)
-    if not full_id: sys.exit(1)
-    
-    client.sync_commands([{
+    item = resolve_item(client, args.id, user_id)
+    if not item: sys.exit(1)
+    full_id = item['id']
+
+    commands = [{
         "type": "item_complete",
         "uuid": str(uuid.uuid4()),
         "args": {"id": full_id}
-    }])
-    print(f"Task completed: {args.id}")
+    }]
+
+    next_date = None
+    if item.get('rrule'):
+        next_date = next_occurrence(item.get('rrule'), item.get('due_string'), item.get('due_date'))
+        if next_date:
+            raw_labels = item.get('current_labels')
+            label_ids = [lid for lid in raw_labels.split(',') if lid] if raw_labels else []
+            commands.append({
+                "type": "item_add",
+                "uuid": str(uuid.uuid4()),
+                "args": {
+                    "id": spawned_item_id(full_id, next_date),
+                    "content": item.get('content'),
+                    "project_id": item.get('project_id'),
+                    "section_id": item.get('section_id'),
+                    "parent_id": item.get('parent_id'),
+                    "priority": item.get('priority') if item.get('priority') is not None else 4,
+                    "child_order": item.get('child_order') if item.get('child_order') is not None else 0,
+                    "due_date": f"{next_date}T12:00:00",
+                    "due_string": item.get('due_string'),
+                    "rrule": item.get('rrule'),
+                    "label_ids": label_ids
+                }
+            })
+
+    client.sync_commands(commands)
+    if next_date:
+        print(f"Task completed: {args.id}. Next occurrence due {next_date}.")
+    else:
+        print(f"Task completed: {args.id}")
 
 def cmd_undo(args, parser=None):
     client = ApiClient()
     user_id = client.login()
-    full_id = resolve_short_id(client, args.id, user_id)
-    if not full_id: sys.exit(1)
-    
-    client.sync_commands([{
+    item = resolve_item(client, args.id, user_id)
+    if not item: sys.exit(1)
+    full_id = item['id']
+
+    commands = [{
         "type": "item_uncomplete",
         "uuid": str(uuid.uuid4()),
         "args": {"id": full_id}
-    }])
+    }]
+
+    if item.get('rrule'):
+        next_date = next_occurrence(
+            item.get('rrule'),
+            item.get('due_string'),
+            item.get('due_date'),
+            now=item.get('completed_at')
+        )
+        if next_date:
+            commands.append({
+                "type": "item_delete",
+                "uuid": str(uuid.uuid4()),
+                "args": {"id": spawned_item_id(full_id, next_date)}
+            })
+
+    client.sync_commands(commands)
     print(f"Task uncompleted: {args.id}")
 
 def cmd_mod(args, parser=None):
