@@ -280,3 +280,64 @@ class TestDueColon:
         assert "y" in res["label_remove"]
         assert res["due_date"] is not None
         assert res["meta"]["unparsed"] == ""
+
+
+class TestPrecision:
+    REF_DATE = datetime(2026, 12, 4, 12, 0, 0)  # Friday
+
+    def test_date_range_with_explicit_due(self):
+        res = parse("Book trip from January 20-21 due wednesday", ref_date=self.REF_DATE)
+        assert res["title"] == "Book trip from January 20-21"
+        assert res["due_date"] is not None
+        assert res["due_date"].strftime("%Y-%m-%d") == "2026-12-09"
+
+    def test_quoted_literal_preserves_today(self):
+        res = parse('"Read the Today show transcript"', ref_date=self.REF_DATE)
+        assert res["title"] == "Read the Today show transcript"
+        assert res["due_date"] is None
+
+    def test_mid_sentence_today_stays_in_title(self):
+        res = parse("Read the Today show transcript", ref_date=self.REF_DATE)
+        assert res["title"] == "Read the Today show transcript"
+        assert res["due_date"] is None
+
+    def test_leading_top_not_position(self):
+        res = parse("Top priority: call mom", ref_date=self.REF_DATE)
+        assert res["title"] == "Top priority: call mom"
+        assert res["order_pos"] is None
+
+    def test_trailing_top_sets_position(self):
+        res = parse("call mom top", ref_date=self.REF_DATE)
+        assert res["title"] == "call mom"
+        assert res["order_pos"] == "top"
+
+    def test_plan_next_steps_no_date(self):
+        res = parse("Plan next steps for launch", ref_date=self.REF_DATE)
+        assert res["title"] == "Plan next steps for launch"
+        assert res["due_date"] is None
+
+    def test_pay_rent_every_month(self):
+        res = parse("Pay rent every month", ref_date=self.REF_DATE)
+        assert res["title"] == "Pay rent"
+        assert res["recurrence"] is not None
+        assert res["recurrence"]["frequency"] == "MONTHLY"
+
+    def test_weekly_every_monday(self):
+        res = parse("Weekly every monday", ref_date=self.REF_DATE)
+        assert res["title"] == "Weekly"
+        assert res["due_date"] is not None
+        assert res["due_date"].strftime("%Y-%m-%d") == "2026-12-07"
+        assert res["recurrence"] is not None
+        assert res["recurrence"]["frequency"] == "WEEKLY"
+
+    def test_explicit_due_wins_over_earlier_dates(self):
+        res = parse("Meet Dec 10 re: Dec 20 plan due Dec 15", ref_date=self.REF_DATE)
+        assert res["title"] == "Meet Dec 10 re: Dec 20 plan"
+        assert res["due_date"] is not None
+        assert res["due_date"].strftime("%Y-%m-%d") == "2026-12-15"
+
+    def test_on_friday_sets_friday(self):
+        res = parse("go to gym on Friday", ref_date=self.REF_DATE)
+        assert res["title"] == "go to gym"
+        assert res["due_date"] is not None
+        assert res["due_date"].weekday() == 4

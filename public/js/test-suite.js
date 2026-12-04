@@ -2,6 +2,7 @@ import { runSuite, assert, finishTests } from './test-runner.js';
 import QueryCompiler from './query-compiler.js';
 import SyncEngine from './sync-engine.js';
 import recurrence from './recurrence.js';
+import nlpProcessor from './nlp-processor.js';
 
 // --- DEFINE SUITES ---
 
@@ -175,6 +176,38 @@ const RecurrenceTests = {
     }
 };
 
+const NLPProcessorTests = {
+    "Keeps mid-sentence Today in title": () => {
+        const res = nlpProcessor.parse("Read the Today show transcript", { refDate: new Date(2026, 11, 4, 12, 0, 0) });
+        assert.equal(res.content, "Read the Today show transcript", "Title should remain intact");
+        assert.equal(res.due, null, "Should not assign a due date");
+    },
+    "Treats quoted text as literal and strips quotes": () => {
+        const res = nlpProcessor.parse('"Read the Today show transcript"', { refDate: new Date(2026, 11, 4, 12, 0, 0) });
+        assert.equal(res.content, "Read the Today show transcript", "Quotes should be stripped");
+        assert.equal(res.due, null, "Should not parse date inside quotes");
+    },
+    "Explicit due wins over earlier date ranges": () => {
+        const res = nlpProcessor.parse("Book trip from January 20-21 due wednesday", { refDate: new Date(2026, 11, 4, 12, 0, 0) });
+        assert.equal(res.content, "Book trip from January 20-21", "Range should remain in title");
+        assert.isTrue(res.due !== null, "Should extract wednesday due date");
+    },
+    "Parses explicit due:YYYY-MM-DD": () => {
+        const res = nlpProcessor.parse("Meet due:2026-12-15", { refDate: new Date(2026, 11, 4, 12, 0, 0) });
+        assert.equal(res.content, "Meet", "Title should be Meet");
+        assert.isTrue(res.due !== null && res.due.date.startsWith("2026-12-15"), "Should parse ISO due date");
+    },
+    "Leading Top stays in title while trailing top sets order_pos": () => {
+        const res1 = nlpProcessor.parse("Top priority: call mom", { refDate: new Date(2026, 11, 4, 12, 0, 0) });
+        assert.equal(res1.content, "Top priority: call mom", "Leading Top should stay");
+        assert.equal(res1.order_pos, null, "Leading Top should not set order_pos");
+
+        const res2 = nlpProcessor.parse("call mom top", { refDate: new Date(2026, 11, 4, 12, 0, 0) });
+        assert.equal(res2.content, "call mom", "Trailing top should be stripped");
+        assert.equal(res2.order_pos, "top", "Trailing top should set order_pos");
+    }
+};
+
 // --- RUN TESTS ---
 
 // Run immediately (module scripts are automatically deferred until HTML is parsed)
@@ -183,6 +216,7 @@ async function runAll() {
     await runSuite("Query Compiler (Parsing & Edge Cases)", QueryCompilerTests);
     await runSuite("Sync Engine (Core Logic)", SyncEngineTests);
     await runSuite("Recurrence Engine (Date Math)", RecurrenceTests);
+    await runSuite("NLP Processor (Precision & Safety)", NLPProcessorTests);
     
     // Signal completion
     finishTests();
