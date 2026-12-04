@@ -1,0 +1,143 @@
+from argparse import Namespace
+import pytest
+
+import gsd
+
+
+def test_quoted_project_with_space(fake_cli, capsys):
+    pid = fake_cli.add_project("TSS Business")
+    gsd.cmd_add(Namespace(text=['Review contract #"TSS Business"']))
+    out = capsys.readouterr().out
+
+    row = fake_cli.query("SELECT content, project_id FROM items ORDER BY rowid DESC LIMIT 1")[0]
+    assert row["content"] == "Review contract"
+    assert row["project_id"] == pid
+    assert "NEW project created" not in out
+
+
+def test_underscore_matches_space(fake_cli, capsys):
+    pid = fake_cli.add_project("Multi Word")
+    gsd.cmd_add(Namespace(text=["Draft memo #Multi_Word"]))
+    out = capsys.readouterr().out
+
+    row = fake_cli.query("SELECT content, project_id FROM items ORDER BY rowid DESC LIMIT 1")[0]
+    assert row["content"] == "Draft memo"
+    assert row["project_id"] == pid
+    assert "NEW project created" not in out
+
+
+def test_exact_beats_normalised(fake_cli, capsys):
+    pid_space = fake_cli.add_project("TSS Business")
+    pid_under = fake_cli.add_project("TSS_Business")
+
+    gsd.cmd_add(Namespace(text=["Task A #TSS_Business"]))
+    row_a = fake_cli.query("SELECT project_id FROM items WHERE content = 'Task A'")[0]
+    assert row_a["project_id"] == pid_under
+
+    gsd.cmd_add(Namespace(text=['Task B #"TSS Business"']))
+    row_b = fake_cli.query("SELECT project_id FROM items WHERE content = 'Task B'")[0]
+    assert row_b["project_id"] == pid_space
+
+
+def test_path_creates_nested(fake_cli, capsys):
+    work_id = "00000000-0000-0000-0000-000000000002"
+    gsd.cmd_add(Namespace(text=["Plan Q1 #Work/NewSub"]))
+    out = capsys.readouterr().out
+
+    assert "NEW project created: #NewSub" in out
+    sub = fake_cli.query("SELECT id, name, parent_id FROM projects WHERE name = 'NewSub'")[0]
+    assert sub["parent_id"] == work_id
+    item = fake_cli.query("SELECT project_id FROM items WHERE content = 'Plan Q1'")[0]
+    assert item["project_id"] == sub["id"]
+
+
+def test_path_missing_parent_exit_1(fake_cli, capsys):
+    with pytest.raises(SystemExit) as exc:
+        gsd.cmd_add(Namespace(text=["Orphan task #GhostParent/NewSub"]))
+
+    assert exc.value.code == 1
+    assert fake_cli.sent == []
+    out = capsys.readouterr().out
+    assert "Parent '#GhostParent' not found" in out
+
+
+def test_hash_number_stays_in_title(fake_cli, capsys):
+    zkid_id = fake_cli.add_project("ZKid")
+    gsd.cmd_add(Namespace(text=["Fix issue #123 in parser #ZKid"]))
+    out = capsys.readouterr().out
+
+    row = fake_cli.query("SELECT content, project_id FROM items ORDER BY rowid DESC LIMIT 1")[0]
+    assert row["content"] == "Fix issue #123 in parser"
+    assert row["project_id"] == zkid_id
+    bad_projs = fake_cli.query("SELECT * FROM projects WHERE name = '123'")
+    assert bad_projs == []
+    assert "NEW project created" not in out
+
+
+def test_proj_add_duplicate_refused(fake_cli, capsys):
+    fake_cli.add_project("TSS Business")
+    fake_cli.add_project("Other")
+
+    with pytest.raises(SystemExit) as exc:
+        gsd.cmd_proj(Namespace(proj_cmd="add", name=["TSS_Business"], parent=None))
+    assert exc.value.code == 1
+    assert fake_cli.sent == []
+    assert "already exists" in capsys.readouterr().out
+
+    with pytest.raises(SystemExit) as exc2:
+        gsd.cmd_proj(Namespace(proj_cmd="mod", name="Other", text=["tss-business"]))
+    assert exc2.value.code == 1
+    assert fake_cli.sent == []
+    assert "already exists" in capsys.readouterr().out
+
+
+def test_id_reference(fake_cli, capsys):
+    p1 = fake_cli.add_project("TSS", proj_id="aaaa1111-0000-0000-0000-000000000001")
+    p2 = fake_cli.add_project("TSS", proj_id="bbbb2222-0000-0000-0000-000000000002")
+
+    # Ambiguous by name suggests #id:xxxx
+    with pytest.raises(SystemExit) as exc:
+        gsd.cmd_add(Namespace(text=["Ambig task #TSS"]))
+    assert exc.value.code == 1
+    ambig_out = capsys.readouterr().out
+    assert "ambiguous" in ambig_out
+    assert "#id:aaaa1111" in ambig_out
+    assert "#id:bbbb2222" in ambig_out
+
+    # proj ls --ids displays both 8-char IDs
+    gsd.cmd_proj(Namespace(proj_cmd="ls", ids=True))
+    ls_out = capsys.readouterr().out
+    assert "aaaa1111" in ls_out
+    assert "bbbb2222" in ls_out
+
+    # #id:<prefix> selects the exact project
+    gsd.cmd_add(Namespace(text=[f"Targeted task #id:{p2[:8]}"]))
+    row = fake_cli.query("SELECT project_id FROM items WHERE content = 'Targeted task'")[0]
+    assert row["project_id"] == p2
+    assert row["project_id"] != p1
+
+
+def test_ls_quoted_filter(fake_cli, capsys):
+    fake_cli.add_project("TSS")
+    fake_cli.add_project("TSS Business")
+    gsd.cmd_add(Namespace(text=["Plain TSS task #TSS"]))
+    gsd.cmd_add(Namespace(text=['Biz task #"TSS Business"']))
+    capsys.readouterr()
+
+    gsd.cmd_ls(Namespace(filter='#"TSS Business"', flat=True))
+    out = capsys.readouterr().out
+
+    assert "Biz task" in out
+    assert "Plain TSS task" not in out
+
+
+def test_add_similar_resolves(fake_cli, capsys):
+    pid = fake_cli.add_project("TSS Business")
+    gsd.cmd_add(Namespace(text=["Follow up #tss-business"]))
+    out = capsys.readouterr().out
+
+    assert "NEW project created" not in out
+    assert len(fake_cli.sent) == 1
+    assert [c["type"] for c in fake_cli.sent[0]] == ["item_add"]
+    row = fake_cli.query("SELECT project_id FROM items WHERE content = 'Follow up'")[0]
+    assert row["project_id"] == pid

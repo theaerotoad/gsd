@@ -123,6 +123,24 @@ class QueryCompiler {
                 continue;
             }
 
+            // Quoted multi-word project tokens: #"Multi Word" or ##"Multi Word"
+            if (substr.startsWith('##"')) {
+                const endQ = input.indexOf('"', cursor + 3);
+                if (endQ !== -1) {
+                    tokens.push({ type: 'RECURSIVE_PROJECT', value: input.slice(cursor + 3, endQ) });
+                    cursor = endQ + 1;
+                    continue;
+                }
+            }
+            if (substr.startsWith('#"')) {
+                const endQ = input.indexOf('"', cursor + 2);
+                if (endQ !== -1) {
+                    tokens.push({ type: 'PROJECT', value: input.slice(cursor + 2, endQ) });
+                    cursor = endQ + 1;
+                    continue;
+                }
+            }
+
             // Standard Tokens
             let word = '';
             while (cursor < input.length && !isSpace(input[cursor]) && !isOperator(input[cursor])) {

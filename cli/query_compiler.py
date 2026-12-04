@@ -106,6 +106,20 @@ class QueryCompiler:
                 tokens.append({'type': 'KEY_VALUE', 'key': key, 'value': value.strip()})
                 continue
 
+            if substr.startswith('##"'):
+                end_q = input_str.find('"', cursor + 3)
+                if end_q != -1:
+                    tokens.append({'type': 'RECURSIVE_PROJECT', 'value': input_str[cursor + 3:end_q]})
+                    cursor = end_q + 1
+                    continue
+
+            if substr.startswith('#"'):
+                end_q = input_str.find('"', cursor + 2)
+                if end_q != -1:
+                    tokens.append({'type': 'PROJECT', 'value': input_str[cursor + 2:end_q]})
+                    cursor = end_q + 1
+                    continue
+
             word = ''
             while cursor < len(input_str) and not is_space(input_str[cursor]) and not is_operator(input_str[cursor]):
                 word += input_str[cursor]

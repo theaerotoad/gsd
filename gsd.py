@@ -63,62 +63,128 @@ def resolve_short_id(client, short_id, user_id):
     item = resolve_item(client, short_id, user_id)
     return item['id'] if item else None
 
+def normalize_project_name(name):
+    return re.sub(r'[\s_-]+', ' ', (name or '').strip()).lower()
+
 def get_project_id(client, proj_name, commands=None):
     if not proj_name: return None
+    proj_name = proj_name.strip()
     if proj_name.startswith('#'):
         proj_name = proj_name[1:]
+    if len(proj_name) >= 2 and proj_name[0] == '"' and proj_name[-1] == '"':
+        proj_name = proj_name[1:-1]
+    if not proj_name: return None
+
     SYSTEM_INBOX_ID = '00000000-0000-0000-0000-000000000000'
     proj_name_lower = proj_name.lower()
     if proj_name_lower in ['inbox', 'none', 'clear']:
         return SYSTEM_INBOX_ID
 
-    def _find(name, projects):
-        parts = name.split('/')
-        if len(parts) == 1:
-            matches = [p for p in projects if p.get('name', '').lower() == name]
+    # Direct ID lookup: #id:<prefix> (at least 4 chars)
+    if proj_name_lower.startswith('id:'):
+        id_prefix = proj_name[3:].strip().lower()
+        if len(id_prefix) < 4:
+            print("Error: Project ID must be at least 4 characters.")
+            return False
+
+        def _find_by_id(prefix, projects):
+            matches = [p for p in projects if p.get('id', '').lower().startswith(prefix)]
             if len(matches) == 1:
                 return matches[0].get('id')
-            elif len(matches) > 1:
-                raise ValueError(f"Project name '{name}' is ambiguous. Please specify the parent path (e.g. parent/{name}).")
+            if len(matches) > 1:
+                hints = ", ".join(f"#id:{p['id'][:8]}" for p in matches)
+                raise ValueError(f"Project ID prefix '{prefix}' is ambiguous ({hints}). Please provide more characters.")
+            return None
+
+        metadata = client.get_cached_metadata()
+        projects = [p for p in metadata.get('projects', []) if not p.get('is_deleted')]
+        try:
+            proj_id = _find_by_id(id_prefix, projects)
+        except ValueError as e:
+            print(f"Error: {e}")
+            return False
+
+        if not proj_id:
+            metadata = client.fetch_metadata()
+            projects = [p for p in metadata.get('projects', []) if not p.get('is_deleted')]
+            try:
+                proj_id = _find_by_id(id_prefix, projects)
+            except ValueError as e:
+                print(f"Error: {e}")
+                return False
+
+        if not proj_id:
+            print(f"Error: No project found matching ID '{id_prefix}'.")
+            return False
+        return proj_id
+
+    def _match_in_list(part, candidates):
+        part_lower = part.lower()
+        exact = [p for p in candidates if p.get('name', '').lower() == part_lower]
+        if len(exact) == 1:
+            return exact[0]
+        if len(exact) > 1:
+            hints = ", ".join(f"#id:{p['id'][:8]}" for p in exact)
+            raise ValueError(f"Project name '{part}' is ambiguous. Please specify the parent path (e.g. parent/{part}) or use an ID ({hints}).")
+
+        part_norm = normalize_project_name(part)
+        norm_matches = [p for p in candidates if normalize_project_name(p.get('name', '')) == part_norm]
+        if len(norm_matches) == 1:
+            return norm_matches[0]
+        if len(norm_matches) > 1:
+            hints = ", ".join(f"#id:{p['id'][:8]}" for p in norm_matches)
+            raise ValueError(f"Project name '{part}' is ambiguous. Please specify the parent path (e.g. parent/{part}) or use an ID ({hints}).")
+        return None
+
+    def _resolve(raw_name, projects):
+        parts = [p.strip() for p in raw_name.split('/')]
+        if len(parts) == 1:
+            matched = _match_in_list(parts[0], projects)
+            return (matched.get('id') if matched else None, None, None)
 
         parent_id = None
-        for i, part in enumerate(parts):
-            matches = []
-            for p in projects:
-                p_parent = p.get('parent_id')
-                if not p_parent: p_parent = None
-                if p.get('name', '').lower() == part and p_parent == parent_id:
-                    matches.append(p)
-            
-            if not matches: return None
-            parent_id = matches[0].get('id')
-            if i == len(parts) - 1: return parent_id
-        return None
+        for part in parts[:-1]:
+            level = [p for p in projects if (p.get('parent_id') or None) == parent_id]
+            matched = _match_in_list(part, level)
+            if not matched:
+                return (None, None, part)
+            parent_id = matched.get('id')
+
+        leaf_level = [p for p in projects if (p.get('parent_id') or None) == parent_id]
+        leaf = _match_in_list(parts[-1], leaf_level)
+        return (leaf.get('id') if leaf else None, parent_id, None)
 
     metadata = client.get_cached_metadata()
     projects = [p for p in metadata.get('projects', []) if not p.get('is_deleted')]
     try:
-        proj_id = _find(proj_name_lower, projects)
+        proj_id, resolved_parent_id, missing_parent = _resolve(proj_name, projects)
     except ValueError as e:
         print(f"Error: {e}")
         return False
-        
+
     if not proj_id:
         metadata = client.fetch_metadata()
         projects = [p for p in metadata.get('projects', []) if not p.get('is_deleted')]
         try:
-            proj_id = _find(proj_name_lower, projects)
+            proj_id, resolved_parent_id, missing_parent = _resolve(proj_name, projects)
         except ValueError as e:
             print(f"Error: {e}")
             return False
-            
+
+    if missing_parent:
+        print(f"Error: Parent '#{missing_parent}' not found.")
+        return False
+
     if not proj_id and commands is not None:
         proj_id = str(uuid.uuid4())
-        base_name = proj_name.split('/')[-1]
+        base_name = proj_name.split('/')[-1].strip()
+        cmd_args = {"id": proj_id, "name": base_name}
+        if resolved_parent_id:
+            cmd_args["parent_id"] = resolved_parent_id
         commands.append({
             "type": "project_add",
             "uuid": str(uuid.uuid4()),
-            "args": {"id": proj_id, "name": base_name}
+            "args": cmd_args
         })
     return proj_id
 
@@ -787,11 +853,14 @@ def cmd_proj(args, parser=None):
             else:
                 roots.append(p)
 
+        show_ids = getattr(args, 'ids', False)
+
         def render_node(node, depth=0):
             prefix = "  " * depth
             if depth > 0: prefix += "↳ "
             suffix = get_suffix(node['id'])
-            print(f"{prefix}#{node['name']}{suffix}")
+            id_part = f" [id:{node['id'][:8]}]" if show_ids else ""
+            print(f"{prefix}#{node['name']}{id_part}{suffix}")
             for child in sorted(node['children'], key=lambda x: (x.get('child_order') if x.get('child_order') is not None else 0, x.get('id', ''))):
                 render_node(child, depth + 1)
 
@@ -815,13 +884,21 @@ def cmd_proj(args, parser=None):
         if args.parent:
             parent_id = get_project_id(client, args.parent)
         elif parsed.get('parent_id'):
-            raw_parent_str = text[text.lower().find("parent:")+7:].split()[0]
-            parent_id = get_project_id(client, raw_parent_str)
+            parent_id = get_project_id(client, parsed['parent_id'])
             
         if parent_id == SYSTEM_INBOX_ID:
             print("Error: Inbox cannot have sub-projects.")
             sys.exit(1)
         if parent_id is False: sys.exit(1) # Ambiguous
+
+        norm_new = normalize_project_name(name)
+        tgt_parent = parent_id or None
+        if any(
+            (p.get('parent_id') or None) == tgt_parent and normalize_project_name(p.get('name', '')) == norm_new
+            for p in projects
+        ):
+            print(f"Error: '#{name}' already exists.")
+            sys.exit(1)
             
         proj_id = str(uuid.uuid4())
         cmd = {
@@ -964,6 +1041,19 @@ def cmd_proj(args, parser=None):
                 sys.exit(1)
             if new_parent_id is False: sys.exit(1)
             if new_parent_id: update_args['parent_id'] = new_parent_id
+
+        if 'name' in update_args or 'parent_id' in update_args:
+            eff_name = update_args.get('name', target_obj['name'] if target_obj else '')
+            eff_parent = update_args['parent_id'] if 'parent_id' in update_args else (target_obj.get('parent_id') if target_obj else None)
+            norm_eff = normalize_project_name(eff_name)
+            if any(
+                p['id'] != target
+                and (p.get('parent_id') or None) == (eff_parent or None)
+                and normalize_project_name(p.get('name', '')) == norm_eff
+                for p in projects
+            ):
+                print(f"Error: '#{eff_name}' already exists.")
+                sys.exit(1)
 
         # Sibling Reordering
         if parsed.get('order_pos') or parsed.get('order_before') or parsed.get('order_after'):
@@ -1474,12 +1564,12 @@ def main():
     subparsers = parser.add_subparsers(dest="command", required=True)
     
     # The 'ls' command
-    ls_parser = subparsers.add_parser("ls", help="List tasks matching a filter", epilog="Examples: gsd ls '#work & due:today' | gsd ls 'context:errands'")
+    ls_parser = subparsers.add_parser("ls", help="List tasks matching a filter", epilog="Examples: gsd ls '#work & due:today' | gsd ls '#\"Multi Word\"' | gsd ls 'context:errands'")
     ls_parser.add_argument("filter", nargs="?", default="", help="Natural language query filter")
     ls_parser.add_argument("--flat", action="store_true", help="Display tasks in a flat list without grouping by project")
     
     # The 'add' command
-    add_parser = subparsers.add_parser("add", help="Add a new task using natural language", epilog="Syntax: gsd add <description> [#project] [@label] [p1-p4] [due:<date>|due none] [recurrence]")
+    add_parser = subparsers.add_parser("add", help="Add a new task using natural language", epilog="Syntax: gsd add <description> [#project|#\"Multi Word\"|#Parent/Child|#id:<prefix>] [@label] [p1-p4] [due:<date>|due none] [recurrence]")
     add_parser.add_argument("text", nargs=argparse.REMAINDER, help="Task description (e.g. 'Buy milk #groceries p2 due:2026-12-15')")
     
     # The 'do' command
@@ -1498,7 +1588,7 @@ def main():
     archive_parser = subparsers.add_parser("archive", help="Archive all completed tasks")
     
     # The 'mod' command
-    mod_parser = subparsers.add_parser("mod", help="Modify attributes on one or more tasks", epilog="Syntax: gsd mod <id1,id2> [+@add_label] [-@rm_label] [p1-p4] [due:<date>|due none] [parent:<id>] [top|bottom|before:<id>|after:<id>]")
+    mod_parser = subparsers.add_parser("mod", help="Modify attributes on one or more tasks", epilog="Syntax: gsd mod <id1,id2> [#project|#\"Multi Word\"|#id:<prefix>] [+@add_label] [-@rm_label] [p1-p4] [due:<date>|due none] [parent:<id>] [top|bottom|before:<id>|after:<id>]")
     mod_parser.add_argument("id", help="Task ID(s) (comma-separated short UUIDs)")
     mod_parser.add_argument("text", nargs=argparse.REMAINDER, help="Modifications (e.g. '+@urgent -@calls p1 due:2026-12-15' or 'due none')")
     
@@ -1512,6 +1602,7 @@ def main():
     proj_subparsers = proj_parser.add_subparsers(dest="proj_cmd", required=True)
     
     proj_ls = proj_subparsers.add_parser("ls", help="List all projects in a tree")
+    proj_ls.add_argument("--ids", action="store_true", help="Show 8-character project IDs")
     
     proj_add = proj_subparsers.add_parser("add", help="Add a new project", epilog="Syntax: gsd proj add <name> [--parent <parent_name>] [top|bottom|before:<name>|after:<name>]")
     proj_add.add_argument("name", nargs="+", help="Project name and modifiers (e.g. #NewProject parent:Work)")

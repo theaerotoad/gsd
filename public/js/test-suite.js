@@ -47,6 +47,11 @@ const QueryCompilerTests = {
     },
     "p1 binds priority 1": () => {
         assert.isTrue(QueryCompiler.compile("p1").params.includes(1), "p1 should bind 1");
+    },
+    "Parses quoted multi-word project filters": () => {
+        const res = QueryCompiler.compile('#"TSS Business" & p1');
+        assert.isTrue(res.params.includes("TSS Business"), "Should bind exact multi-word project name");
+        assert.isTrue(res.params.includes(1), "Should preserve subsequent predicates");
     }
 };
 

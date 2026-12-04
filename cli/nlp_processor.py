@@ -194,18 +194,24 @@ def parse(text, ref_date=None, **kwargs):
         
     original_text = text
 
+    project_candidates = []
+    proj_pattern = re.compile(r'(?:^|\s)\+?#(id:[a-zA-Z0-9-]+|"([^"]+)"|(?![0-9]+(?![a-zA-Z_/-]))(\w[\w/-]*))')
+    proj_matches = list(proj_pattern.finditer(text))
+    for m in proj_matches:
+        val = m.group(2) if m.group(2) is not None else (m.group(3) if m.group(3) is not None else m.group(1))
+        project_candidates.append(val)
+
+    project_name = project_candidates[0] if project_candidates else None
+    if proj_matches:
+        first_proj = proj_matches[0]
+        text = text[:first_proj.start()] + ' ' + text[first_proj.end():]
+        text = text.strip()
+
     priority = None
     p_match = re.search(r'(?:^|\s)p([1-4])(?:\s|$)', text, re.IGNORECASE)
     if p_match:
         priority = int(p_match.group(1))
         text = text[:p_match.start()] + ' ' + text[p_match.end():]
-        text = text.strip()
-
-    project_name = None
-    proj_match = re.search(r'(?:^|\s)\+?#(\w[\w/-]*)', text)
-    if proj_match:
-        project_name = proj_match.group(1)
-        text = text[:proj_match.start()] + ' ' + text[proj_match.end():]
         text = text.strip()
 
     label_add = []
@@ -232,13 +238,13 @@ def parse(text, ref_date=None, **kwargs):
 
     parent_id = None
     clear_parent = False
-    parent_match = re.search(r'(?:^|\s)parent:([a-zA-Z0-9\-/#_@]+|none|clear)(?:\s|$)', text, re.IGNORECASE)
+    parent_match = re.search(r'(?:^|\s)parent:(?:#?"([^"]+)"|([a-zA-Z0-9\-/#_@:]+))(?:\s|$)', text, re.IGNORECASE)
     if parent_match:
-        val = parent_match.group(1).lower()
-        if val in ['none', 'clear']:
+        raw_parent = parent_match.group(1) if parent_match.group(1) is not None else parent_match.group(2)
+        if raw_parent.lower() in ['none', 'clear']:
             clear_parent = True
         else:
-            parent_id = parent_match.group(1)
+            parent_id = raw_parent
         text = text[:parent_match.start()] + ' ' + text[parent_match.end():]
         text = text.strip()
 
@@ -271,6 +277,7 @@ def parse(text, ref_date=None, **kwargs):
             'recurrence': None,
             'priority': priority,
             'project_name': project_name,
+            'project_candidates': project_candidates,
             'label_add': label_add,
             'label_remove': label_remove,
             'parent_id': parent_id,
@@ -385,6 +392,7 @@ def parse(text, ref_date=None, **kwargs):
         'recurrence': rec_obj,
         'priority': priority,
         'project_name': project_name,
+        'project_candidates': project_candidates,
         'label_add': label_add,
         'label_remove': label_remove,
         'parent_id': parent_id,
