@@ -99,6 +99,29 @@ const Sidebar = {
                 labels = await dbLocal.query("SELECT * FROM labels WHERE is_deleted=0 ORDER BY item_order ASC, name ASC");
             } catch(e) { console.warn("Sidebar: Could not load labels", e); }
 
+            // Per-label and per-project active (non-archived) task counts —
+            // drive filled vs outline icons in the sidebar
+            const labelCounts = {};
+            const projectCounts = {};
+            try {
+                const labelRows = await dbLocal.query(`
+                    SELECT il.label_id, COUNT(i.id) AS c
+                    FROM item_labels il
+                    JOIN items i ON i.id = il.item_id
+                    WHERE i.is_deleted = 0 AND i.is_archived = 0
+                    GROUP BY il.label_id
+                `);
+                labelRows.forEach(r => { labelCounts[r.label_id] = r.c; });
+                const projectRows = await dbLocal.query(`
+                    SELECT project_id, COUNT(id) AS c
+                    FROM items
+                    WHERE is_deleted = 0 AND is_archived = 0 AND project_id IS NOT NULL
+                    GROUP BY project_id
+                `);
+                projectRows.forEach(r => { projectCounts[r.project_id] = r.c; });
+            } catch(e) { console.warn("Sidebar: Could not count tasks", e); }
+            this.projectCounts = projectCounts;
+
             const projectList = document.getElementById('project-tree');
             const filterList = document.getElementById('filter-list');
             const labelList = document.getElementById('label-list');
@@ -158,10 +181,11 @@ const Sidebar = {
                 li.className = "nav-item flex items-center justify-between px-2 py-1.5 rounded cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-800 text-sm text-gray-700 dark:text-gray-300 transition-colors border-l-2 border-transparent";
                 li.onclick = () => this.selectFilter('label', lbl.id);
                 
+                const hasTasks = (labelCounts[lbl.id] || 0) > 0;
                 const left = document.createElement('div');
                 left.className = "flex items-center gap-2 pointer-events-none";
                 left.innerHTML = `
-                    <i class="ri-price-tag-3-line text-lg" style="color: ${this.getColor(lbl.color)}"></i>
+                    <i class="${hasTasks ? 'ri-price-tag-3-fill' : 'ri-price-tag-3-line'} text-lg" style="color: ${this.getColor(lbl.color)}"></i>
                     <span>${lbl.name}</span>
                 `;
 
@@ -216,9 +240,10 @@ const Sidebar = {
         const left = document.createElement('div');
         left.className = "flex items-center gap-2 truncate pointer-events-none"; 
         
+        const hasTasks = ((this.projectCounts || {})[node.id] || 0) > 0;
         const icon = node.is_shared 
             ? `<i class="ri-user-shared-line text-lg text-gray-500"></i>`
-            : `<i class="ri-folder-fill text-lg" style="color: ${this.getColor(node.color)}"></i>`;
+            : `<i class="${hasTasks ? 'ri-folder-fill' : 'ri-folder-line'} text-lg" style="color: ${this.getColor(node.color)}"></i>`;
 
         left.innerHTML = `${icon} <span class="truncate">${node.name}</span>`;
 
