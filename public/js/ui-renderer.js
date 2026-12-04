@@ -197,10 +197,14 @@ class UIRenderer {
             const section = document.createElement('div');
             section.className = "mb-8";
 
-            const header = document.createElement('h2');
-            header.className = `font-bold text-gray-700 dark:text-gray-200 mb-2 flex items-center gap-2 ${isMain ? 'text-xl' : 'text-lg'}`;
-            header.innerHTML = `${proj.name}`;
-            section.appendChild(header);
+            // For a single-project view the top header bar already shows the
+            // project name, so skip the duplicate section header.
+            if (projectHierarchy.length > 1) {
+                const header = document.createElement('h2');
+                header.className = `font-bold text-gray-700 dark:text-gray-200 mb-2 flex items-center gap-2 ${isMain ? 'text-xl' : 'text-lg'}`;
+                header.innerHTML = `${proj.name}`;
+                section.appendChild(header);
+            }
 
             const ul = document.createElement('ul');
             ul.dataset.projectId = proj.id;

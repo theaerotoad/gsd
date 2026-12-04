@@ -334,11 +334,42 @@ const App = {
         document.addEventListener('click', (e) => {
             if (window.innerWidth >= 768) return;
             const sidebar = document.getElementById('sidebar');
+            const searchInput = document.getElementById('search-view-input');
+            const filterActive = searchInput && !searchInput.classList.contains('hidden');
+
+            // Outside tap while filtering (Esc equivalent): dismiss, and swallow
+            // the tap when it landed on a non-interactive area (blank space, row
+            // text) so it doesn't fire the element underneath.
+            if (filterActive) {
+                if (e.target.closest('#search-view-input')) return; // taps in the field itself
+                if (sidebar && !sidebar.classList.contains('-translate-x-full') && !sidebar.contains(e.target)) {
+                    this.toggleSidebar(false);
+                    return; // don't swallow taps outside the sidebar (FAB etc. still act)
+                }
+                const t = e.target;
+                if (t.closest('button, a, input, select, textarea, [contenteditable="true"]') || t.isContentEditable || t.draggable) return;
+                this.toggleSearch(false);
+                e.stopPropagation();
+                e.preventDefault();
+            }
+
             if (!sidebar || sidebar.classList.contains('-translate-x-full')) return;
             if (sidebar.contains(e.target)) return;
             if (e.target.closest('#hamburger-btn')) return; // hamburger toggles on its own
             this.toggleSidebar(false);
         });
+
+        // Mobile: a tap on the task list closes the open sidebar and is swallowed,
+        // so it never opens the task underneath (capture phase, before row handlers).
+        document.getElementById('task-list').addEventListener('click', (e) => {
+            if (window.innerWidth >= 768) return;
+            const sidebar = document.getElementById('sidebar');
+            if (sidebar && !sidebar.classList.contains('-translate-x-full')) {
+                this.toggleSidebar(false);
+                e.stopPropagation();
+                e.preventDefault();
+            }
+        }, true);
 
         const fab = document.getElementById('fab-add-task');
         if (fab) {
