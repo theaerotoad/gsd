@@ -2,10 +2,12 @@ import os
 import tempfile
 import pytest
 import sys
+from unittest.mock import patch
 
 # Add the root directory to sys.path so we can import server
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 from server import app, CONFIG, init_db, get_db_connection
+from tests.cli_fakes import FakeClient
 
 @pytest.fixture
 def test_app():
@@ -70,3 +72,13 @@ def db_conn(test_app):
     conn = get_db_connection()
     yield conn
     conn.close()
+
+
+@pytest.fixture
+def fake_cli(tmp_path):
+    cache_path = tmp_path / "gsd_cache.json"
+    fc = FakeClient()
+    with patch('cli.config.Config.CACHE_FILE', str(cache_path)), \
+         patch('gsd.ApiClient', return_value=fc):
+        yield fc
+    fc.close()
