@@ -5,7 +5,7 @@ from argparse import Namespace
 from datetime import datetime
 
 from cli.config import Config
-from cli.api_client import ApiClient
+from cli.api_client import ApiClient, invalidate_metadata
 from cli.query_compiler import QueryCompiler
 import gsd
 
@@ -95,6 +95,47 @@ class TestApiClient:
         os.utime(mock_cache, (time.time(), time.time()))  # Make fresh again
         client.get_cached_metadata(force_refresh=True)
         mock_fetch.assert_called_once()
+
+    @patch('cli.api_client.requests.post')
+    def test_metadata_no_full_sync(self, mock_post, mock_cache):
+        import json
+
+        def side_effect(url, json=None, **kwargs):
+            resp = MagicMock()
+            resp.raise_for_status = MagicMock()
+            assert "/api/sync" not in url, "fetch_metadata must not trigger a full sync"
+            assert "/api/query" in url
+            sql = json["sql_query"]
+            assert "test-uuid-123" in sql
+            if "FROM projects" in sql:
+                resp.json.return_value = [{"id": "p-1", "name": "Work", "is_deleted": 0}]
+            elif "FROM labels" in sql:
+                resp.json.return_value = [{"id": "l-1", "name": "urgent", "is_deleted": 0}]
+            else:
+                resp.json.return_value = []
+            return resp
+
+        mock_post.side_effect = side_effect
+
+        client = ApiClient()
+        client.user_id = "test-uuid-123"
+        client.username = "testuser"
+
+        meta = client.fetch_metadata()
+        assert mock_post.call_count == 2
+        assert len(meta["projects"]) == 1
+        assert meta["projects"][0]["name"] == "Work"
+        assert len(meta["labels"]) == 1
+        assert meta["labels"][0]["name"] == "urgent"
+
+        with open(mock_cache, 'r') as f:
+            cached = json.load(f)
+        assert cached == meta
+
+        # Verify invalidate_metadata removes the cache file cleanly and is idempotent
+        invalidate_metadata()
+        assert not os.path.exists(mock_cache)
+        invalidate_metadata()
 
 class TestQueryCompiler:
     def test_compile_basic_filter(self):

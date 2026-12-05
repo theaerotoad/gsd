@@ -37,30 +37,38 @@ class ApiClient:
         return res.json()
 
     def fetch_metadata(self):
-        """Syncs initial project and label state to local cache."""
+        """Fetches active projects and labels via read-only queries instead of a full sync."""
         if not self.user_id:
             self.login()
-            
-        payload = {
-            "user_id": self.user_id,
-            "sync_token": 0,
-            "commands": []
-        }
-        res = requests.post(f"{self.base_url}/api/sync", json=payload, timeout=10)
-        res.raise_for_status()
-        data = res.json()
-        
+
+        proj_sql = (
+            "SELECT * FROM projects "
+            "WHERE IFNULL(is_deleted, 0) = 0 "
+            f"AND (id IN (SELECT project_id FROM collaborators WHERE user_id = '{self.user_id}') "
+            f"OR added_by_uid = '{self.user_id}' "
+            "OR id LIKE '00000000-0000-0000-0000-%')"
+        )
+        label_sql = (
+            f"SELECT * FROM labels WHERE IFNULL(is_deleted, 0) = 0 AND '{self.user_id}' != ''"
+        )
+
+        projects = self.query(proj_sql)
+        labels = self.query(label_sql)
+
         cache_data = {
-            "projects": [u for u in data.get("updates", []) if u.get("type") == "project"],
-            "labels": [u for u in data.get("updates", []) if u.get("type") == "label"],
-            "saved_filters": [u for u in data.get("updates", []) if u.get("type") == "saved_filter"]
+            "projects": projects if isinstance(projects, list) else [],
+            "labels": labels if isinstance(labels, list) else [],
         }
-        
+
         os.makedirs(os.path.dirname(os.path.abspath(Config.CACHE_FILE)), exist_ok=True)
         with open(Config.CACHE_FILE, 'w') as f:
             json.dump(cache_data, f)
-            
+
         return cache_data
+
+    def invalidate_metadata(self):
+        """Clears the local metadata cache file."""
+        invalidate_metadata()
     
     def get_cached_metadata(self, force_refresh=False):
         """Returns cached metadata or fetches if missing or stale."""
@@ -94,3 +102,12 @@ class ApiClient:
         res = requests.post(f"{self.base_url}/api/sync", json=payload, timeout=10)
         res.raise_for_status()
         return res.json()
+
+
+def invalidate_metadata():
+    """Removes the local metadata cache file if it exists."""
+    if os.path.exists(Config.CACHE_FILE):
+        try:
+            os.remove(Config.CACHE_FILE)
+        except OSError:
+            pass
