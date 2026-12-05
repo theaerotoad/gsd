@@ -128,6 +128,13 @@ def normalize_project_name(name):
     return re.sub(r'[\s_-]+', ' ', (name or '').strip()).lower()
 
 
+def format_project_id(proj_id, projects):
+    """Returns 8-char prefix when unique across active projects, else full UUID."""
+    prefix = (proj_id or '')[:8]
+    collisions = sum(1 for p in projects if (p.get('id') or '')[:8] == prefix)
+    return proj_id if collisions > 1 else prefix
+
+
 def get_project_id(client, proj_name, commands=None, errors=None):
     def _record_err(msg):
         if errors is not None:
@@ -161,7 +168,7 @@ def get_project_id(client, proj_name, commands=None, errors=None):
             if len(matches) == 1:
                 return matches[0].get('id')
             if len(matches) > 1:
-                hints = ", ".join(f"#id:{p['id'][:8]}" for p in matches)
+                hints = ", ".join(f"#id:{format_project_id(p['id'], projects)}" for p in matches)
                 raise ValueError(f"Project ID prefix '{prefix}' is ambiguous ({hints}). Please provide more characters.")
             return None
 
@@ -193,7 +200,7 @@ def get_project_id(client, proj_name, commands=None, errors=None):
         if len(exact) == 1:
             return exact[0]
         if len(exact) > 1:
-            hints = ", ".join(f"#id:{p['id'][:8]}" for p in exact)
+            hints = ", ".join(f"#id:{format_project_id(p['id'], projects)}" for p in exact)
             raise ValueError(f"Project name '{part}' is ambiguous. Please specify the parent path (e.g. parent/{part}) or use an ID ({hints}).")
 
         part_norm = normalize_project_name(part)
@@ -201,7 +208,7 @@ def get_project_id(client, proj_name, commands=None, errors=None):
         if len(norm_matches) == 1:
             return norm_matches[0]
         if len(norm_matches) > 1:
-            hints = ", ".join(f"#id:{p['id'][:8]}" for p in norm_matches)
+            hints = ", ".join(f"#id:{format_project_id(p['id'], projects)}" for p in norm_matches)
             raise ValueError(f"Project name '{part}' is ambiguous. Please specify the parent path (e.g. parent/{part}) or use an ID ({hints}).")
         return None
 

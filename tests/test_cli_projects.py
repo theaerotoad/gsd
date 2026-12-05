@@ -141,3 +141,39 @@ def test_add_similar_resolves(fake_cli, capsys):
     assert [c["type"] for c in fake_cli.sent[0]] == ["item_add"]
     row = fake_cli.query("SELECT project_id FROM items WHERE content = 'Follow up'")[0]
     assert row["project_id"] == pid
+
+
+def test_proj_add_path_creates_nested_and_rejects_missing_parent(fake_cli, capsys):
+    z_id = fake_cli.add_project("ZVerify")
+    capsys.readouterr()
+
+    # Valid path creates Child under ZVerify
+    gsd.cmd_proj(Namespace(proj_cmd="add", name=["ZVerify/Child"], parent=None))
+    out = capsys.readouterr().out
+    assert "Project 'Child' created." in out
+    assert "Parent [#ZVerify]" in out
+    child = fake_cli.query("SELECT id, name, parent_id FROM projects WHERE name = 'Child'")[0]
+    assert child["parent_id"] == z_id
+
+    # Leading '#' path also works
+    gsd.cmd_proj(Namespace(proj_cmd="add", name=["#ZVerify/Child2"], parent=None))
+    child2 = fake_cli.query("SELECT id, name, parent_id FROM projects WHERE name = 'Child2'")[0]
+    assert child2["parent_id"] == z_id
+
+    # Missing intermediate parent fails with exit 1 and sends nothing
+    fake_cli.sent.clear()
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as exc:
+        gsd.cmd_proj(Namespace(proj_cmd="add", name=["ZVerify/Ghost/Deep"], parent=None))
+    assert exc.value.code == 1
+    assert fake_cli.sent == []
+    assert "Parent '#Ghost' not found" in capsys.readouterr().out
+
+
+def test_proj_ls_ids_disambiguates_colliding_prefixes(fake_cli, capsys):
+    # System seeds Personal (...0001) and Work (...0002) both start with 00000000
+    gsd.cmd_proj(Namespace(proj_cmd="ls", ids=True, json=False))
+    out = capsys.readouterr().out
+
+    assert "00000000-0000-0000-0000-000000000001" in out
+    assert "00000000-0000-0000-0000-000000000002" in out

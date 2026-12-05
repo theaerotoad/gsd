@@ -96,6 +96,8 @@ class FakeClient:
         self.username = username
         self.user_id = user_id
         self.sent = []
+        self.queries = []
+        self.enforce_user_id = False
         self.conn = sqlite3.connect(":memory:")
         self.conn.row_factory = sqlite3.Row
         self._init_schema(seed_defaults=seed_defaults)
@@ -198,6 +200,9 @@ class FakeClient:
         return self.user_id
 
     def query(self, sql_query):
+        self.queries.append(sql_query)
+        if self.enforce_user_id and self.user_id not in sql_query:
+            raise RuntimeError(f"403 Security violation: query missing user_id '{self.user_id}'")
         cur = self.conn.cursor()
         cur.execute(sql_query)
         return [dict(row) for row in cur.fetchall()]

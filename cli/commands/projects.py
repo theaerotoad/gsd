@@ -5,17 +5,17 @@ from cli.nlp_processor import parse
 from cli.ordering import compute_sibling_reorder
 from cli.commands.common import (
     SYSTEM_INBOX_ID,
-    create_client,
-    invalidate_metadata,
+    get_api_client,
     _emit_json,
     _print_dry_run,
     normalize_project_name,
+    format_project_id,
     get_project_id,
 )
 
 
 def cmd_proj(args, parser=None):
-    client = create_client()
+    client = get_api_client()
     try:
         user_id = client.login()
     except Exception as e:
@@ -23,8 +23,7 @@ def cmd_proj(args, parser=None):
         sys.exit(3)
 
     action = args.proj_cmd
-
-    metadata = client.get_cached_metadata(force_refresh=(action == "ls"))
+    metadata = client.get_cached_metadata(force_refresh=(action in ("ls", "rm")))
     projects = [p for p in metadata.get('projects', []) if not p.get('is_deleted')]
 
     if action == "ls":
@@ -72,14 +71,14 @@ def cmd_proj(args, parser=None):
                 stats = proj_counts.get(node['id'], {'total': 0, 'done': 0})
                 out_projects.append({
                     "id": node['id'],
-                    "short_id": node['id'][:8],
+                    "short_id": format_project_id(node['id'], projects),
                     "name": node['name'],
                     "parent_id": node.get('parent_id'),
                     "child_order": node.get('child_order') if node.get('child_order') is not None else 0,
                     "task_count": stats['total'],
                     "done_count": stats['done'],
                 })
-                for child in sorted(node['children'], key=lambda x: (x.get('child_order') if x.get('child_order') is not None else 0, x.get('id', ''))):
+                for child in sort_by_order(node['children'], "child_order"):
                     collect_node(child)
 
             for root in roots:
@@ -94,8 +93,10 @@ def cmd_proj(args, parser=None):
             if depth > 0:
                 prefix += "↳ "
             suffix = get_suffix(node['id'])
-            id_part = f" [id:{node['id'][:8]}]" if show_ids else ""
+            id_part = f" [id:{format_project_id(node['id'], projects)}]" if show_ids else ""
             print(f"{prefix}#{node['name']}{id_part}{suffix}")
+            for child in sort_by_order(node['children'], "child_order"):
+                render_node(child, depth + 1)
             for child in sorted(node['children'], key=lambda x: (x.get('child_order') if x.get('child_order') is not None else 0, x.get('id', ''))):
                 render_node(child, depth + 1)
 
@@ -109,23 +110,47 @@ def cmd_proj(args, parser=None):
             sys.exit(1)
 
         parsed = parse(text)
-        name = parsed['title'].replace('#', '')
+        name = parsed['title'].replace('#', '').strip()
+        if not name and parsed.get('project_name'):
+            name = parsed['project_name'].strip()
+        if not name:
+            print("Error: Project name is required.")
+            sys.exit(1)
+
+        raw_parent = args.parent or parsed.get('parent_id')
+        parent_path = raw_parent.lstrip('#').strip() if raw_parent else None
+        missing_parent_label = parent_path
+
+        if '/' in name:
+            parts = [p.strip() for p in name.split('/')]
+            if any(not p for p in parts):
+                print(f"Error: Invalid project path '{name}'.")
+                sys.exit(1)
+            name = parts[-1]
+            path_parent = "/".join(parts[:-1])
+            missing_parent_label = parts[-2]
+            parent_path = f"{parent_path}/{path_parent}" if parent_path else path_parent
 
         if name.lower() == 'inbox':
             print("Error: Cannot create a project named 'Inbox'.")
             sys.exit(1)
 
         parent_id = None
-        if args.parent:
-            parent_id = get_project_id(client, args.parent)
-        elif parsed.get('parent_id'):
-            parent_id = get_project_id(client, parsed['parent_id'])
+        if parent_path:
+            parent_id = get_project_id(client, parent_path)
+            if parent_id is False:
+                sys.exit(1)
+            if not parent_id:
+                print(f"Error: Parent '#{missing_parent_label}' not found.")
+                sys.exit(1)
 
         if parent_id == SYSTEM_INBOX_ID:
             print("Error: Inbox cannot have sub-projects.")
             sys.exit(1)
-        if parent_id is False:
-            sys.exit(1)
+
+        # Refresh local projects snapshot in case get_project_id fetched fresh metadata
+        metadata = client.get_cached_metadata()
+        projects = [p for p in metadata.get('projects', []) if not p.get('is_deleted')]
 
         norm_new = normalize_project_name(name)
         tgt_parent = parent_id or None
@@ -194,18 +219,30 @@ def cmd_proj(args, parser=None):
         if not proj_id:
             print(f"Error: Project '{args.name}' not found.")
             sys.exit(1)
+        dry_run = bool(getattr(args, 'dry_run', False))
+        force = bool(getattr(args, 'force', False))
 
+        # Refresh local projects snapshot in case get_project_id triggered a fetch
+        metadata = client.get_cached_metadata()
+        projects = [p for p in metadata.get('projects', []) if not p.get('is_deleted')]
         affected_subprojs = len([p for p in projects if p.get('parent_id') == proj_id])
         affected_tasks = 0
         try:
-            res = client.query(f"SELECT COUNT(*) as c FROM items WHERE project_id = '{proj_id}' AND IFNULL(is_deleted, 0) = 0 AND IFNULL(is_archived, 0) = 0")
-            if res and isinstance(res, list) and len(res) > 0 and isinstance(res[0], dict) and 'c' in res[0]:
+            res = client.query(
+                f"SELECT COUNT(*) as c FROM items WHERE project_id = '{proj_id}' "
+                f"AND IFNULL(is_deleted, 0) = 0 AND IFNULL(is_archived, 0) = 0 "
+                f"AND (added_by_uid = '{user_id}' OR project_id IN (SELECT project_id FROM collaborators WHERE user_id = '{user_id}'))"
+            )
+            if isinstance(res, dict) and "error" in res:
+                if not force:
+                    print(f"API Error checking project tasks: {res['error']}")
+                    sys.exit(3)
+            elif res and isinstance(res, list) and len(res) > 0 and isinstance(res[0], dict) and 'c' in res[0]:
                 affected_tasks = res[0]['c']
-        except Exception:
-            pass
-
-        dry_run = bool(getattr(args, 'dry_run', False))
-        force = bool(getattr(args, 'force', False))
+        except Exception as e:
+            if not force:
+                print(f"Error checking project tasks: {e}")
+                sys.exit(3)
 
         if (affected_tasks > 0 or affected_subprojs > 0) and not force and not dry_run:
             task_word = "task" if affected_tasks == 1 else "tasks"

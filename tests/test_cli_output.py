@@ -189,17 +189,22 @@ def test_proj_rm_requires_force_when_non_empty(fake_cli, capsys):
     fake_cli.sent.clear()
     capsys.readouterr()
 
-    # Without --force: prints counts, exits 1, sends nothing
-    with pytest.raises(SystemExit) as exc:
-        gsd.cmd_proj(Namespace(proj_cmd="rm", name="NonEmpty", force=False, dry_run=False))
-    assert exc.value.code == 1
-    assert fake_cli.sent == []
-    out = capsys.readouterr().out
-    assert "Project 'NonEmpty' has 2 tasks and 1 sub-project. Use --force to delete." in out
+    # Enforce server's /api/query user_id security check during proj rm
+    fake_cli.enforce_user_id = True
+    try:
+        # Without --force: prints counts, exits 1, sends nothing
+        with pytest.raises(SystemExit) as exc:
+            gsd.cmd_proj(Namespace(proj_cmd="rm", name="NonEmpty", force=False, dry_run=False))
+        assert exc.value.code == 1
+        assert fake_cli.sent == []
+        out = capsys.readouterr().out
+        assert "Project 'NonEmpty' has 2 tasks and 1 sub-project. Use --force to delete." in out
 
-    # With --force: deletes project
-    gsd.cmd_proj(Namespace(proj_cmd="rm", name="NonEmpty", force=True, dry_run=False))
-    assert len(fake_cli.sent) == 1
-    assert fake_cli.sent[0][0]["type"] == "project_delete"
-    out = capsys.readouterr().out
-    assert "Project 'NonEmpty' deleted" in out
+        # With --force: deletes project
+        gsd.cmd_proj(Namespace(proj_cmd="rm", name="NonEmpty", force=True, dry_run=False))
+        assert len(fake_cli.sent) == 1
+        assert fake_cli.sent[0][0]["type"] == "project_delete"
+        out = capsys.readouterr().out
+        assert "Project 'NonEmpty' deleted" in out
+    finally:
+        fake_cli.enforce_user_id = False
