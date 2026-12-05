@@ -72,7 +72,7 @@ def cmd_add(args, parser=None):
     child_order = 0
 
     if parsed.get('order_pos'):
-        child_order = compute_task_position_order(client, parsed['order_pos'], parent_id, proj_id)
+        child_order = compute_task_position_order(client, parsed['order_pos'], parent_id, proj_id, user_id=user_id)
     elif parsed.get('order_before') or parsed.get('order_after'):
         target_id_str = parsed.get('order_before') or parsed.get('order_after')
         target_item = resolve_item(client, target_id_str, user_id)
@@ -456,7 +456,7 @@ def cmd_mod(args, parser=None):
             tgt_parent = update_args.get('parent_id', item.get('parent_id'))
             tgt_proj = update_args.get('project_id', item.get('project_id'))
             update_args['child_order'] = compute_task_position_order(
-                client, parsed['order_pos'], tgt_parent, tgt_proj
+                client, parsed['order_pos'], tgt_parent, tgt_proj, user_id=user_id
             )
         elif parsed.get('order_before') or parsed.get('order_after'):
             target_id_str = parsed.get('order_before') or parsed.get('order_after')

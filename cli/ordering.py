@@ -1,16 +1,21 @@
 import uuid
 
 
-def compute_task_position_order(client, order_pos, parent_id, proj_id):
+def compute_task_position_order(client, order_pos, parent_id, proj_id, user_id=None):
     """Computes child_order for absolute 'top'/'bottom' task placement."""
     if order_pos == 'top':
         return -1
     if order_pos == 'bottom':
         p_clause = f"parent_id = '{parent_id}'" if parent_id else "parent_id IS NULL"
         proj_clause = f"project_id = '{proj_id}'" if proj_id else "project_id IS NULL"
+        uid = user_id or getattr(client, 'user_id', None)
+        access_clause = (
+            f" AND (added_by_uid = '{uid}' OR project_id IN (SELECT project_id FROM collaborators WHERE user_id = '{uid}'))"
+            if uid else ""
+        )
         try:
             res = client.query(
-                f"SELECT MAX(child_order) as mx FROM items WHERE {p_clause} AND {proj_clause} AND IFNULL(is_deleted, 0) = 0"
+                f"SELECT MAX(child_order) as mx FROM items WHERE {p_clause} AND {proj_clause} AND IFNULL(is_deleted, 0) = 0{access_clause}"
             )
             if res and res[0]['mx'] is not None:
                 return res[0]['mx'] + 1
