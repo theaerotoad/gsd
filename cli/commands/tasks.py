@@ -87,7 +87,10 @@ def cmd_add(args, parser=None):
 
             try:
                 siblings = client.query(
-                    f"SELECT id, child_order FROM items WHERE {p_clause} AND {proj_clause} AND IFNULL(is_deleted, 0) = 0 AND IFNULL(is_archived, 0) = 0 ORDER BY child_order ASC, priority ASC, id ASC"
+                    f"SELECT id, child_order FROM items WHERE {p_clause} AND {proj_clause} "
+                    f"AND IFNULL(is_deleted, 0) = 0 AND IFNULL(is_archived, 0) = 0 "
+                    f"AND (added_by_uid = '{user_id}' OR project_id IN (SELECT project_id FROM collaborators WHERE user_id = '{user_id}')) "
+                    f"ORDER BY child_order ASC, priority ASC, id ASC"
                 )
                 if isinstance(siblings, list):
                     child_order, reorder_cmds = compute_sibling_reorder(
@@ -472,7 +475,10 @@ def cmd_mod(args, parser=None):
 
                 try:
                     siblings = client.query(
-                        f"SELECT id, child_order FROM items WHERE {p_clause} AND {proj_clause} AND IFNULL(is_deleted, 0) = 0 AND IFNULL(is_archived, 0) = 0 ORDER BY child_order ASC, priority ASC, id ASC"
+                        f"SELECT id, child_order FROM items WHERE {p_clause} AND {proj_clause} "
+                        f"AND IFNULL(is_deleted, 0) = 0 AND IFNULL(is_archived, 0) = 0 "
+                        f"AND (added_by_uid = '{user_id}' OR project_id IN (SELECT project_id FROM collaborators WHERE user_id = '{user_id}')) "
+                        f"ORDER BY child_order ASC, priority ASC, id ASC"
                     )
                     if isinstance(siblings, list):
                         new_order, reorder_cmds = compute_sibling_reorder(
