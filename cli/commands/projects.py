@@ -5,7 +5,8 @@ from cli.nlp_processor import parse
 from cli.ordering import compute_sibling_reorder
 from cli.commands.common import (
     SYSTEM_INBOX_ID,
-    get_api_client,
+    create_client,
+    invalidate_metadata,
     _emit_json,
     _print_dry_run,
     normalize_project_name,
@@ -15,7 +16,7 @@ from cli.commands.common import (
 
 
 def cmd_proj(args, parser=None):
-    client = get_api_client()
+    client = create_client()
     try:
         user_id = client.login()
     except Exception as e:
@@ -78,7 +79,7 @@ def cmd_proj(args, parser=None):
                     "task_count": stats['total'],
                     "done_count": stats['done'],
                 })
-                for child in sort_by_order(node['children'], "child_order"):
+                for child in sorted(node['children'], key=lambda x: (x.get('child_order') if x.get('child_order') is not None else 0, x.get('id', ''))):
                     collect_node(child)
 
             for root in roots:
@@ -95,8 +96,6 @@ def cmd_proj(args, parser=None):
             suffix = get_suffix(node['id'])
             id_part = f" [id:{format_project_id(node['id'], projects)}]" if show_ids else ""
             print(f"{prefix}#{node['name']}{id_part}{suffix}")
-            for child in sort_by_order(node['children'], "child_order"):
-                render_node(child, depth + 1)
             for child in sorted(node['children'], key=lambda x: (x.get('child_order') if x.get('child_order') is not None else 0, x.get('id', ''))):
                 render_node(child, depth + 1)
 

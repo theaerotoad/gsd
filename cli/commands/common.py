@@ -312,6 +312,7 @@ __all__ = [
     "resolve_item",
     "resolve_short_id",
     "normalize_project_name",
+    "format_project_id",
     "get_project_id",
     "get_label_id",
 ]
