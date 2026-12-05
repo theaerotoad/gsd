@@ -131,6 +131,7 @@ def cmd_label(args, parser=None):
             print(f"Error: Label '@{name}' not found.")
             sys.exit(1)
 
+        affected_tasks = 0
         try:
             res = client.query(
                 f"SELECT COUNT(DISTINCT item_id) as c FROM item_labels il JOIN items i ON il.item_id = i.id "
