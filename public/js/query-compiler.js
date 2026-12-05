@@ -224,23 +224,42 @@ class QueryCompiler {
             if (node.type === 'PREDICATE') return compilePredicate(node.token);
         };
 
+        const buildProjectSubquery = (val) => {
+            const parts = val.split('/').map(p => p.trim()).filter(Boolean);
+            if (val.includes('/') && parts.length > 1) {
+                let inner = `SELECT id FROM projects WHERE name LIKE ? AND is_deleted=0 AND (parent_id IS NULL OR parent_id = '')`;
+                let innerParams = [wild(parts[0])];
+                for (const part of parts.slice(1, -1)) {
+                    inner = `SELECT id FROM projects WHERE name LIKE ? AND is_deleted=0 AND parent_id IN (${inner})`;
+                    innerParams = [wild(part), ...innerParams];
+                }
+                const sub = `SELECT id FROM projects WHERE is_deleted=0 AND (name LIKE ? OR (name LIKE ? AND parent_id IN (${inner})))`;
+                return { sub, subParams: [wild(val), wild(parts[parts.length - 1]), ...innerParams] };
+            }
+            return { sub: `SELECT id FROM projects WHERE name LIKE ? AND is_deleted=0`, subParams: [wild(val)] };
+        };
+
         const compilePredicate = (token) => {
             const val = token.value;
 
             switch (token.type) {
-                case 'PROJECT':
-                    params.push(wild(val));
-                    return `i.project_id IN (SELECT id FROM projects WHERE name LIKE ? AND is_deleted=0)`;
+                case 'PROJECT': {
+                    const { sub, subParams } = buildProjectSubquery(val);
+                    params.push(...subParams);
+                    return `i.project_id IN (${sub})`;
+                }
                 
-                case 'RECURSIVE_PROJECT':
-                    params.push(wild(val));
+                case 'RECURSIVE_PROJECT': {
+                    const { sub, subParams } = buildProjectSubquery(val);
+                    params.push(...subParams);
                     return `i.project_id IN (
                         WITH RECURSIVE tree AS (
-                            SELECT id FROM projects WHERE name LIKE ? AND is_deleted=0
+                            ${sub}
                             UNION ALL
                             SELECT p.id FROM projects p JOIN tree t ON p.parent_id = t.id WHERE p.is_deleted=0
                         ) SELECT id FROM tree
                     )`;
+                }
 
                 case 'SECTION':
                     params.push(wild(val));
@@ -328,9 +347,11 @@ class QueryCompiler {
                     const pVal = parseInt(val.replace(/\D/g, ''));
                     params.push(pVal || 4);
                     return `i.priority = ?`;
-                case 'project':
-                    params.push(wild(val));
-                    return `i.project_id IN (SELECT id FROM projects WHERE name LIKE ? AND is_deleted=0)`;
+                case 'project': {
+                    const { sub, subParams } = buildProjectSubquery(val);
+                    params.push(...subParams);
+                    return `i.project_id IN (${sub})`;
+                }
                 case 'label':
                     params.push(wild(val));
                     return `i.id IN (SELECT item_id FROM item_labels il JOIN labels l ON il.label_id = l.id WHERE l.name LIKE ? AND l.is_deleted=0)`;

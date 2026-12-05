@@ -63,3 +63,17 @@ def test_unbalanced_paren_ok(compiler):
     res = compiler.compile("(#ZTest")
     assert isinstance(res, dict)
     assert "sql" in res
+
+
+def test_project_path_filter(compiler):
+    res = compiler.compile("#Work/RTSub")
+    assert "parent_id IN" in res["sql"]
+    assert res["params"] == ["Work/RTSub", "RTSub", "Work"]
+
+    rec = compiler.compile("##Work/RTSub")
+    assert "WITH RECURSIVE tree" in rec["sql"]
+    assert rec["params"] == ["Work/RTSub", "RTSub", "Work"]
+
+    kv = compiler.compile("project: Work/RTSub")
+    assert "parent_id IN" in kv["sql"]
+    assert kv["params"] == ["Work/RTSub", "RTSub", "Work"]

@@ -53,6 +53,11 @@ const QueryCompilerTests = {
         const res = QueryCompiler.compile('#"TSS Business" & p1');
         assert.isTrue(res.params.includes("TSS Business"), "Should bind exact multi-word project name");
         assert.isTrue(res.params.includes(1), "Should preserve subsequent predicates");
+    },
+    "Parses hierarchical project path filters": () => {
+        const res = QueryCompiler.compile("#Work/RTSub");
+        assert.isTrue(res.sql.includes("parent_id IN"), "Path filter should resolve parent hierarchy");
+        assert.isTrue(res.params.includes("RTSub") && res.params.includes("Work"), "Should bind child and parent names");
     }
 };
 

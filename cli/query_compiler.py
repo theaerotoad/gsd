@@ -196,19 +196,36 @@ class QueryCompiler:
             if node['type'] == 'NOT': return f"NOT ({visit(node['operand'])})"
             if node['type'] == 'PREDICATE': return compile_predicate(node['token'])
 
+        def build_project_subquery(val):
+            parts = [p.strip() for p in val.split('/') if p.strip()]
+            if '/' in val and len(parts) > 1:
+                inner = "SELECT id FROM projects WHERE name LIKE ? AND is_deleted=0 AND (parent_id IS NULL OR parent_id = '')"
+                inner_params = [wild(parts[0])]
+                for part in parts[1:-1]:
+                    inner = f"SELECT id FROM projects WHERE name LIKE ? AND is_deleted=0 AND parent_id IN ({inner})"
+                    inner_params = [wild(part)] + inner_params
+                sub = (
+                    "SELECT id FROM projects WHERE is_deleted=0 AND "
+                    f"(name LIKE ? OR (name LIKE ? AND parent_id IN ({inner})))"
+                )
+                return sub, [wild(val), wild(parts[-1])] + inner_params
+            return "SELECT id FROM projects WHERE name LIKE ? AND is_deleted=0", [wild(val)]
+
         def compile_predicate(token):
             val = token.get('value', '')
             ttype = token['type']
 
             if ttype == 'PROJECT':
-                params.append(wild(val))
-                return "i.project_id IN (SELECT id FROM projects WHERE name LIKE ? AND is_deleted=0)"
+                sub, sub_params = build_project_subquery(val)
+                params.extend(sub_params)
+                return f"i.project_id IN ({sub})"
             
             if ttype == 'RECURSIVE_PROJECT':
-                params.append(wild(val))
-                return """i.project_id IN (
+                sub, sub_params = build_project_subquery(val)
+                params.extend(sub_params)
+                return f"""i.project_id IN (
                     WITH RECURSIVE tree AS (
-                        SELECT id FROM projects WHERE name LIKE ? AND is_deleted=0
+                        {sub}
                         UNION ALL
                         SELECT p.id FROM projects p JOIN tree t ON p.parent_id = t.id WHERE p.is_deleted=0
                     ) SELECT id FROM tree
@@ -321,8 +338,9 @@ class QueryCompiler:
                 params.append(p_val)
                 return "i.priority = ?"
             elif key == 'project':
-                params.append(wild(val))
-                return "i.project_id IN (SELECT id FROM projects WHERE name LIKE ? AND is_deleted=0)"
+                sub, sub_params = build_project_subquery(val)
+                params.extend(sub_params)
+                return f"i.project_id IN ({sub})"
             elif key in ['label', 'context']:
                 params.append(wild(val))
                 return "i.id IN (SELECT item_id FROM item_labels il JOIN labels l ON il.label_id = l.id WHERE l.name LIKE ? AND l.is_deleted=0)"

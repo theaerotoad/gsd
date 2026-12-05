@@ -177,3 +177,36 @@ def test_proj_ls_ids_disambiguates_colliding_prefixes(fake_cli, capsys):
 
     assert "00000000-0000-0000-0000-000000000001" in out
     assert "00000000-0000-0000-0000-000000000002" in out
+
+
+def test_ls_project_path_filter(fake_cli, capsys):
+    work_id = "00000000-0000-0000-0000-000000000002"
+    personal_id = "00000000-0000-0000-0000-000000000001"
+    work_sub = fake_cli.add_project("RTSub", parent_id=work_id)
+    fake_cli.add_project("Leaf", parent_id=work_sub)
+    fake_cli.add_project("RTSub", parent_id=personal_id)
+
+    gsd.cmd_add(Namespace(text=["nested test #Work/RTSub"]))
+    gsd.cmd_add(Namespace(text=["leaf test #Work/RTSub/Leaf"]))
+    gsd.cmd_add(Namespace(text=["personal twin #Personal/RTSub"]))
+    capsys.readouterr()
+
+    # Exact path filter matches only #Work/RTSub
+    gsd.cmd_ls(Namespace(filter="#Work/RTSub", flat=True, json=False))
+    out = capsys.readouterr().out
+    assert "nested test" in out
+    assert "leaf test" not in out
+    assert "personal twin" not in out
+
+    # Recursive path filter matches #Work/RTSub and its descendants, not #Personal/RTSub
+    gsd.cmd_ls(Namespace(filter="##Work/RTSub", flat=True, json=False))
+    rec_out = capsys.readouterr().out
+    assert "nested test" in rec_out
+    assert "leaf test" in rec_out
+    assert "personal twin" not in rec_out
+
+    # Key-value path filter works the same way
+    gsd.cmd_ls(Namespace(filter="project: Work/RTSub", flat=True, json=False))
+    kv_out = capsys.readouterr().out
+    assert "nested test" in kv_out
+    assert "personal twin" not in kv_out
