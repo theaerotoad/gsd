@@ -210,3 +210,73 @@ def test_ls_project_path_filter(fake_cli, capsys):
     kv_out = capsys.readouterr().out
     assert "nested test" in kv_out
     assert "personal twin" not in kv_out
+
+
+# ---------------------------------------------------------------- R5: messages use resolved names
+
+
+def test_proj_rm_by_id_prints_name(fake_cli, capsys):
+    pid = fake_cli.add_project("ZQTemp", proj_id="99998888-0000-0000-0000-0000000000aa")
+    fake_cli.sent.clear()
+    capsys.readouterr()
+
+    gsd.cmd_proj(Namespace(proj_cmd="rm", name=f"#id:{pid[:8]}", force=False, dry_run=False))
+    out = capsys.readouterr().out
+    assert "Project 'ZQTemp' deleted." in out
+    assert "id:99998888" not in out
+
+
+def test_add_by_id_prints_name(fake_cli, capsys):
+    pid = fake_cli.add_project("ZQTarget", proj_id="99997777-0000-0000-0000-0000000000bb")
+    capsys.readouterr()
+
+    gsd.cmd_add(Namespace(text=[f"by id task #id:{pid[:8]}"]))
+    out = capsys.readouterr().out
+    assert "Project [#ZQTarget]" in out
+    assert "id:99997777" not in out
+
+
+def test_add_underscore_prints_real_name(fake_cli, capsys):
+    fake_cli.add_project("Z Space Proj")
+    capsys.readouterr()
+
+    gsd.cmd_add(Namespace(text=["sp task #Z_Space_Proj"]))
+    out = capsys.readouterr().out
+    assert "Project [#Z Space Proj]" in out
+
+
+def test_add_nested_by_path_prints_path(fake_cli, capsys):
+    parent_id = fake_cli.add_project("ZQParent")
+    fake_cli.add_project("ZQChild", parent_id=parent_id)
+    capsys.readouterr()
+
+    gsd.cmd_add(Namespace(text=["nested task #ZQParent/ZQChild"]))
+    out = capsys.readouterr().out
+    assert "Project [#ZQParent/ZQChild]" in out
+
+
+# ---------------------------------------------------------------- R6: inbox excluded from #id: hints
+
+
+def test_id_prefix_hint_excludes_inbox(fake_cli, capsys):
+    with pytest.raises(SystemExit) as exc:
+        gsd.cmd_add(Namespace(text=["x #id:00000000"]))
+    assert exc.value.code == 1
+    out = capsys.readouterr().out
+    assert "00000000-0000-0000-0000-000000000001" in out
+    assert "00000000-0000-0000-0000-000000000002" in out
+    assert "00000000-0000-0000-0000-000000000000" not in out
+
+
+# ---------------------------------------------------------------- R7: priority diff format
+
+
+def test_mod_priority_diff_format(fake_cli, capsys):
+    gsd.cmd_add(Namespace(text=["Some task p4"]))
+    item_id = fake_cli.query("SELECT id FROM items ORDER BY rowid DESC LIMIT 1")[0]["id"]
+    fake_cli.sent.clear()
+    capsys.readouterr()
+
+    gsd.cmd_mod(Namespace(id=item_id[:8], text=["p2"], json=False, dry_run=False))
+    out = capsys.readouterr().out
+    assert "Priority [p4 -> p2]" in out

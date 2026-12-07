@@ -116,6 +116,7 @@ def main():
     label_subparsers = label_parser.add_subparsers(dest="label_cmd", required=True)
 
     label_ls = label_subparsers.add_parser("ls", help="List all labels")
+    label_ls.add_argument("--ids", action="store_true", help="Show label IDs")
     label_ls.add_argument("--json", action="store_true", help="Output result as JSON")
 
     label_add = label_subparsers.add_parser("add", help="Add a new label", epilog="Syntax: gsd label add <name> [top|bottom|before:<name>|after:<name>]")

@@ -244,14 +244,14 @@ def parse(text, ref_date=None, **kwargs):
 
     label_add = []
     label_remove = []
-    for l_match in re.finditer(r'(?:^|\s)([+-])?@(\w[\w-]*)', text):
+    for l_match in re.finditer(r'(?:^|\s)([+-])?@(id:[a-zA-Z0-9-]+|\w[\w-]*)', text):
         action = l_match.group(1)
         lname = l_match.group(2)
         if action == '-':
             if lname not in label_remove: label_remove.append(lname)
         else:
             if lname not in label_add: label_add.append(lname)
-    text = re.sub(r'(?:^|\s)[+-]?@(\w[\w-]*)', ' ', text)
+    text = re.sub(r'(?:^|\s)[+-]?@(?:id:[a-zA-Z0-9-]+|\w[\w-]*)', ' ', text)
     text = re.sub(r'\s+', ' ', text).strip()
     
     # Rewrite explicit due:<value> into "due <value>" before clear/date parsing

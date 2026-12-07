@@ -7,6 +7,7 @@ from cli.commands.common import (
     create_client,
     invalidate_metadata,
     _emit_json,
+    format_short_id,
     get_label_id,
 )
 
@@ -50,7 +51,7 @@ def cmd_label(args, parser=None):
                 stats = label_counts.get(l['id'], {'total': 0, 'done': 0})
                 out_labels.append({
                     "id": l['id'],
-                    "short_id": l['id'][:8],
+                    "short_id": format_short_id(l['id'], sorted_labels),
                     "name": l['name'],
                     "item_order": l.get('item_order') if l.get('item_order') is not None else 0,
                     "task_count": stats['total'],
@@ -59,13 +60,15 @@ def cmd_label(args, parser=None):
             _emit_json({"labels": out_labels})
             return
 
+        show_ids = getattr(args, 'ids', False)
         for l in sorted_labels:
             stats = label_counts.get(l['id'], {'total': 0, 'done': 0})
             total = stats['total']
             done = stats['done']
             task_word = "task" if total == 1 else "tasks"
             suffix = f" ({total} {task_word}, {done} done)" if done > 0 else f" ({total} {task_word})"
-            print(f"@{l['name']}{suffix}")
+            id_part = f" [id:{format_short_id(l['id'], sorted_labels)}]" if show_ids else ""
+            print(f"@{l['name']}{id_part}{suffix}")
 
     elif action == "add":
         text = " ".join(args.name).strip() if isinstance(args.name, list) else str(args.name).strip()
@@ -77,8 +80,15 @@ def cmd_label(args, parser=None):
         name = parsed['title'].replace('@', '').strip()
         if not name and parsed.get('label_add'):
             name = parsed['label_add'][0].replace('@', '').strip()
+        if not name:
+            print("Error: Label name is required.")
+            sys.exit(1)
 
-        l_id = get_label_id(client, name)
+        try:
+            l_id = get_label_id(client, name)
+        except ValueError as e:
+            print(str(e))
+            sys.exit(1)
         if l_id:
             print(f"Error: Label '@{name}' already exists.")
             sys.exit(1)
@@ -95,7 +105,11 @@ def cmd_label(args, parser=None):
             rel_id = None
             if parsed.get('order_before') or parsed.get('order_after'):
                 rel_str = (parsed.get('order_before') or parsed.get('order_after')).replace('@', '')
-                rel_id = get_label_id(client, rel_str)
+                try:
+                    rel_id = get_label_id(client, rel_str)
+                except ValueError as e:
+                    print(str(e))
+                    sys.exit(1)
 
             new_order, reorder_cmds = compute_sibling_reorder(
                 labels,
@@ -126,7 +140,11 @@ def cmd_label(args, parser=None):
 
     elif action == "rm":
         name = args.name.replace('@', '')
-        l_id = get_label_id(client, name)
+        try:
+            l_id = get_label_id(client, name)
+        except ValueError as e:
+            print(str(e))
+            sys.exit(1)
         if not l_id:
             print(f"Error: Label '@{name}' not found.")
             sys.exit(1)
@@ -162,7 +180,11 @@ def cmd_label(args, parser=None):
 
     elif action == "mod":
         name = args.name.replace('@', '')
-        l_id = get_label_id(client, name)
+        try:
+            l_id = get_label_id(client, name)
+        except ValueError as e:
+            print(str(e))
+            sys.exit(1)
         if not l_id:
             print(f"Error: Label '@{name}' not found.")
             sys.exit(1)
@@ -186,11 +208,27 @@ def cmd_label(args, parser=None):
         elif parsed.get('label_add'):
             update_args['name'] = parsed['label_add'][0].replace('@', '').strip()
 
+        if 'name' in update_args and update_args['name']:
+            # Refuse renaming onto another label's name (case-insensitive)
+            fresh_metadata = client.fetch_metadata()
+            fresh_labels = [l for l in fresh_metadata.get('labels', []) if not l.get('is_deleted')]
+            if any(
+                l['id'] != l_id
+                and l.get('name', '').lower() == update_args['name'].lower()
+                for l in fresh_labels
+            ):
+                print(f"Error: Label '@{update_args['name']}' already exists.")
+                sys.exit(1)
+
         if parsed.get('order_pos') or parsed.get('order_before') or parsed.get('order_after'):
             rel_id = None
             if parsed.get('order_before') or parsed.get('order_after'):
                 rel_str = (parsed.get('order_before') or parsed.get('order_after')).replace('@', '')
-                rel_id = get_label_id(client, rel_str)
+                try:
+                    rel_id = get_label_id(client, rel_str)
+                except ValueError as e:
+                    print(str(e))
+                    sys.exit(1)
 
             new_order, reorder_cmds = compute_sibling_reorder(
                 labels,

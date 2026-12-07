@@ -28,7 +28,17 @@ When typing recurring dates (e.g., `every 3 days`, `every week`), you have two d
 1. **Absolute Recurrence (Standard)**: `every 3 days`
   - The next due date is calculated based on the *original due date*, regardless of when you actually complete the task. (Useful for strict schedules like rent or weekly meetings).
 2. **Relative Recurrence (From Completion)**: `every! 3 days`
-  - Notice the exclamation mark (`!`). The next due date is calculated strictly from *the moment you check off the task*. (Useful for chores like watering plants or cleaning, where the interval matters more than the calendar date).
+   - Notice the exclamation mark (`!`). The next due date is calculated strictly from *the moment you check off the task*. (Useful for chores like watering plants or cleaning, where the interval matters more than the calendar date). `every!` schedules from the completion date, so completing early can give the same due date again.
+
+---
+
+## CLI Label Commands
+
+- `gsd label ls [--ids] [--json]`: List all labels with task counts. With `--ids`, each label shows its ID as `@name [id:<prefix>]` (8 characters, or the full UUID when two labels' prefixes collide).
+- `gsd label add <name>`: Create a label. Fails (exit code 1) if a label with the same name already exists (case-insensitive).
+- `gsd label rm <name>`: Delete a label. Target by name, or unambiguously by ID with `gsd label rm id:<prefix>` (at least 4 characters). If two labels share a name, the CLI reports the ambiguity and lists `@id:` hints instead of guessing.
+- `gsd label mod <name> [new_name]`: Rename a label or reorder it (`top`, `bottom`, `before:<name>`, `after:<name>`). Renaming onto an existing label's name is refused (case-insensitive); renaming to a different case of its own name is allowed.
+- In `gsd add` and `gsd mod`, labels can also be referenced by ID: `+@id:<prefix>` (and `-@id:<prefix>` to remove).
 
 ---
 

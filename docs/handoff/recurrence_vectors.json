@@ -1,0 +1,146 @@
+[
+  {
+    "name": "daily",
+    "rrule": "FREQ=DAILY;INTERVAL=1",
+    "due_string": "every day",
+    "current_due": "2026-12-04T12:00:00",
+    "now": null,
+    "expected_local_date": "2026-12-05"
+  },
+  {
+    "name": "every 3 days",
+    "rrule": "FREQ=DAILY;INTERVAL=3",
+    "due_string": "every 3 days",
+    "current_due": "2026-12-04T12:00:00",
+    "now": null,
+    "expected_local_date": "2026-12-07"
+  },
+  {
+    "name": "weekly",
+    "rrule": "FREQ=WEEKLY;INTERVAL=1",
+    "due_string": "every monday",
+    "current_due": "2026-12-07T12:00:00",
+    "now": null,
+    "expected_local_date": "2026-12-14"
+  },
+  {
+    "name": "weekly byday ignored",
+    "rrule": "FREQ=WEEKLY;BYDAY=MO,WE,FR",
+    "due_string": "every mon",
+    "current_due": "2026-12-07T12:00:00",
+    "now": null,
+    "expected_local_date": "2026-12-14"
+  },
+  {
+    "name": "biweekly",
+    "rrule": "FREQ=WEEKLY;INTERVAL=2",
+    "due_string": "every 2 weeks",
+    "current_due": "2026-12-28T12:00:00",
+    "now": null,
+    "expected_local_date": "2027-01-11"
+  },
+  {
+    "name": "monthly",
+    "rrule": "FREQ=MONTHLY;INTERVAL=1",
+    "due_string": "every month",
+    "current_due": "2026-12-15T12:00:00",
+    "now": null,
+    "expected_local_date": "2027-01-15"
+  },
+  {
+    "name": "monthly from 31st overflow",
+    "rrule": "FREQ=MONTHLY;INTERVAL=1",
+    "due_string": "every month",
+    "current_due": "2027-01-31T12:00:00",
+    "now": null,
+    "expected_local_date": "2027-03-03"
+  },
+  {
+    "name": "year wrap",
+    "rrule": "FREQ=MONTHLY;INTERVAL=1",
+    "due_string": "every month",
+    "current_due": "2026-12-31T12:00:00",
+    "now": null,
+    "expected_local_date": "2027-01-31"
+  },
+  {
+    "name": "yearly",
+    "rrule": "FREQ=YEARLY;INTERVAL=1",
+    "due_string": "every year",
+    "current_due": "2026-12-25T12:00:00",
+    "now": null,
+    "expected_local_date": "2027-12-25"
+  },
+  {
+    "name": "yearly leap day",
+    "rrule": "FREQ=YEARLY;INTERVAL=1",
+    "due_string": "every year",
+    "current_due": "2028-02-29T12:00:00",
+    "now": null,
+    "expected_local_date": "2029-03-01"
+  },
+  {
+    "name": "utc Z string",
+    "rrule": "FREQ=DAILY",
+    "due_string": "every day",
+    "current_due": "2026-12-04T20:00:00.000Z",
+    "now": null,
+    "expected_local_date": "2026-12-05"
+  },
+  {
+    "name": "RRULE: prefix",
+    "rrule": "RRULE:FREQ=DAILY;INTERVAL=2",
+    "due_string": "every 2 days",
+    "current_due": "2026-12-04",
+    "now": null,
+    "expected_local_date": "2026-12-06"
+  },
+  {
+    "name": "relative uses now",
+    "rrule": "FREQ=DAILY;INTERVAL=3",
+    "due_string": "every! 3 days",
+    "current_due": "2026-11-01T12:00:00",
+    "now": "2026-12-04T09:30:00",
+    "expected_local_date": "2026-12-07"
+  },
+  {
+    "name": "relative weekly",
+    "rrule": "FREQ=WEEKLY;INTERVAL=1",
+    "due_string": "every! week",
+    "current_due": "2026-10-01T12:00:00",
+    "now": "2026-12-04T09:30:00",
+    "expected_local_date": "2026-12-11"
+  },
+  {
+    "name": "overdue absolute stays overdue",
+    "rrule": "FREQ=DAILY",
+    "due_string": "every day",
+    "current_due": "2026-11-01T12:00:00",
+    "now": null,
+    "expected_local_date": "2026-11-02"
+  },
+  {
+    "name": "unsupported freq",
+    "rrule": "FREQ=HOURLY",
+    "due_string": "every hour",
+    "current_due": "2026-12-04T12:00:00",
+    "now": null,
+    "expected_local_date": null
+  },
+  {
+    "name": "no freq",
+    "rrule": "INTERVAL=2",
+    "due_string": "x",
+    "current_due": "2026-12-04T12:00:00",
+    "now": null,
+    "expected_local_date": null
+  },
+  {
+    "name": "missing due",
+    "rrule": "FREQ=DAILY",
+    "due_string": "every day",
+    "current_due": null,
+    "now": null,
+    "expected_local_date": null
+  }
+]

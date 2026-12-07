@@ -18,6 +18,7 @@ from cli.commands.common import (
     _resolve_item_with_error,
     resolve_item,
     resolve_short_id,
+    format_project_path,
     get_project_id,
     get_label_id,
 )
@@ -40,6 +41,13 @@ def cmd_add(args, parser=None):
             sys.exit(1)
         _emit_error("Error: Task description is required.", use_json=True, exit_code=1)
 
+    # Cache the label list before any command queues a label_add, so the
+    # duplicate check in cmd_label sees it (best-effort).
+    try:
+        client.get_cached_metadata()
+    except Exception:
+        pass
+
     parsed = parse(text)
     commands = []
 
@@ -56,7 +64,10 @@ def cmd_add(args, parser=None):
 
     label_ids = []
     for lname in parsed.get('label_add', []):
-        l_id = get_label_id(client, lname, commands)
+        try:
+            l_id = get_label_id(client, lname, commands)
+        except ValueError as e:
+            _emit_error(str(e), use_json=use_json, exit_code=1)
         if l_id:
             label_ids.append(l_id)
 
@@ -173,11 +184,24 @@ def cmd_add(args, parser=None):
             elif c['type'] == 'label_add':
                 print(f"NEW label created: @{c['args']['name']}")
 
+        # Resolve the real project name (e.g. for #id: or underscore references).
+        # The metadata cache is already fresh here (get_project_id refreshes it
+        # when the reference is not found in cache).
+        pending_adds = {c['args']['id']: c['args']['name'] for c in commands if c['type'] == 'project_add'}
+        try:
+            proj_meta = client.get_cached_metadata() or {}
+        except Exception:
+            proj_meta = {}
+        proj_name_shown = (
+            format_project_path(proj_id, proj_meta.get('projects', []), pending_adds)
+            or parsed['project_name']
+        )
+
         details = []
         if parsed.get('priority') is not None:
             details.append(f"Priority [p{parsed['priority']}]")
         if parsed.get('project_name'):
-            details.append(f"Project [#{parsed['project_name']}]")
+            details.append(f"Project [#{proj_name_shown}]")
         if parsed.get('label_add'):
             details.append(f"Labels [{' '.join(f'@{l}' for l in parsed['label_add'])}]")
         if parsed.get('due_date'):
@@ -432,7 +456,10 @@ def cmd_mod(args, parser=None):
 
     add_label_ids = []
     for lname in parsed.get('label_add', []):
-        l_id = get_label_id(client, lname, commands)
+        try:
+            l_id = get_label_id(client, lname, commands)
+        except ValueError as e:
+            _emit_error(str(e), use_json=use_json, exit_code=1)
         if l_id:
             add_label_ids.append(l_id)
 
@@ -441,11 +468,14 @@ def cmd_mod(args, parser=None):
     metadata = client.get_cached_metadata(force_refresh=True)
     label_id_to_name = {l['id']: l['name'] for l in metadata.get('labels', [])}
     project_id_to_name = {p['id']: p['name'] for p in metadata.get('projects', [])}
+    pending_adds = {}
     for c in commands:
         if c['type'] == 'project_add':
             project_id_to_name[c['args']['id']] = c['args']['name']
+            pending_adds[c['args']['id']] = c['args']['name']
         elif c['type'] == 'label_add':
             label_id_to_name[c['args']['id']] = c['args']['name']
+    meta_projects = metadata.get('projects', [])
     diffs = []
 
     for item in items:
@@ -547,7 +577,7 @@ def cmd_mod(args, parser=None):
 
             item_diff = []
             if 'priority' in update_args and update_args['priority'] != item.get('priority'):
-                item_diff.append(f"Priority [{item.get('priority')} -> {update_args['priority']}]")
+                item_diff.append(f"Priority [p{item.get('priority')} -> p{update_args['priority']}]")
 
             if 'due_date' in update_args:
                 old_due = item.get('due_date')[:10] if item.get('due_date') else 'None'
@@ -558,8 +588,8 @@ def cmd_mod(args, parser=None):
                 item_diff.append(f"Recurrence [{item.get('rrule') or 'None'} -> {update_args.get('rrule') or 'None'}]")
 
             if 'project_id' in update_args and update_args['project_id'] != item.get('project_id'):
-                old_p = project_id_to_name.get(item.get('project_id'), 'Inbox')
-                new_p = project_id_to_name.get(update_args['project_id'], 'Inbox')
+                old_p = format_project_path(item.get('project_id'), meta_projects, pending_adds) or project_id_to_name.get(item.get('project_id'), 'Inbox')
+                new_p = format_project_path(update_args['project_id'], meta_projects, pending_adds) or project_id_to_name.get(update_args['project_id'], 'Inbox')
                 item_diff.append(f"Project [#{old_p} -> #{new_p}]")
 
             if 'parent_id' in update_args and update_args['parent_id'] != item.get('parent_id'):
@@ -602,8 +632,14 @@ def cmd_mod(args, parser=None):
             _emit_json({"ok": True, "dry_run": True, "changed": changed_objs, "created": created_objs, "errors": [], "commands": commands})
         elif commands:
             _print_dry_run(commands)
+            for c in commands:
+                if c['type'] == 'project_add':
+                    print(f"[DRY RUN] Would create project: #{c['args']['name']}")
             if diffs:
-                print("\n".join(diffs))
+                print("\n".join(
+                    d.replace(" updated: ", " would be updated: ", 1).replace("Task ", "[DRY RUN] Task ", 1)
+                    for d in diffs
+                ))
         else:
             print("[DRY RUN] No changes (values already set).")
         return

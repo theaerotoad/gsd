@@ -130,6 +130,34 @@ def test_dry_run_sends_nothing(fake_cli, capsys):
     assert "DRY RUN" in capsys.readouterr().out
 
 
+def test_mod_dry_run_wording(fake_cli, capsys):
+    item_id = _add_task(fake_cli, "Priority task")
+    fake_cli.sent.clear()
+    capsys.readouterr()
+
+    # Dry-run priority change: no plain "updated:" success line
+    gsd.cmd_mod(Namespace(id=item_id[:8], text=["p1"], dry_run=True, json=False))
+    assert fake_cli.sent == []
+    out = capsys.readouterr().out
+    assert "would be updated" in out
+    for line in out.splitlines():
+        if " updated: " in line:
+            assert "would be updated" in line
+
+    # Nothing actually changed
+    row = fake_cli.query(f"SELECT priority FROM items WHERE id = '{item_id}'")[0]
+    assert row["priority"] == 4
+
+    # Dry-run that would create a project announces it, without creating it
+    fake_cli.sent.clear()
+    gsd.cmd_mod(Namespace(id=item_id[:8], text=["#BrandNew"], dry_run=True, json=False))
+    assert fake_cli.sent == []
+    out = capsys.readouterr().out
+    assert "Would create project: #BrandNew" in out
+    projs = fake_cli.query("SELECT name FROM projects WHERE name = 'BrandNew'")
+    assert projs == []
+
+
 def test_multi_id_do_undo_rm_and_atomic_failure(fake_cli, capsys):
     id1 = _add_task(fake_cli, "First task")
     id2 = _add_task(fake_cli, "Second task")

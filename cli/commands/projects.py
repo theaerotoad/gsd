@@ -11,6 +11,7 @@ from cli.commands.common import (
     _print_dry_run,
     normalize_project_name,
     format_project_id,
+    format_project_path,
     get_project_id,
 )
 
@@ -224,6 +225,7 @@ def cmd_proj(args, parser=None):
         # Refresh local projects snapshot in case get_project_id triggered a fetch
         metadata = client.get_cached_metadata()
         projects = [p for p in metadata.get('projects', []) if not p.get('is_deleted')]
+        proj_name = format_project_path(proj_id, projects) or str(args.name).lstrip('#').strip('"')
         affected_subprojs = len([p for p in projects if p.get('parent_id') == proj_id])
         affected_tasks = 0
         try:
@@ -246,7 +248,7 @@ def cmd_proj(args, parser=None):
         if (affected_tasks > 0 or affected_subprojs > 0) and not force and not dry_run:
             task_word = "task" if affected_tasks == 1 else "tasks"
             sub_word = "sub-project" if affected_subprojs == 1 else "sub-projects"
-            print(f"Error: Project '{args.name}' has {affected_tasks} {task_word} and {affected_subprojs} {sub_word}. Use --force to delete.")
+            print(f"Error: Project '{proj_name}' has {affected_tasks} {task_word} and {affected_subprojs} {sub_word}. Use --force to delete.")
             sys.exit(1)
 
         cmd = {
@@ -258,7 +260,7 @@ def cmd_proj(args, parser=None):
             if (affected_tasks > 0 or affected_subprojs > 0) and not force:
                 task_word = "task" if affected_tasks == 1 else "tasks"
                 sub_word = "sub-project" if affected_subprojs == 1 else "sub-projects"
-                print(f"[DRY RUN] Note: Project '{args.name}' has {affected_tasks} {task_word} and {affected_subprojs} {sub_word} (--force required to execute).")
+                print(f"[DRY RUN] Note: Project '{proj_name}' has {affected_tasks} {task_word} and {affected_subprojs} {sub_word} (--force required to execute).")
             _print_dry_run([cmd])
             return
         try:
@@ -272,9 +274,9 @@ def cmd_proj(args, parser=None):
                 details.append(f"{affected_subprojs} sub-project{'s' if affected_subprojs != 1 else ''}")
 
             if details:
-                print(f"Project '{args.name}' deleted. {' and '.join(details)} moved to the Inbox.")
+                print(f"Project '{proj_name}' deleted. {' and '.join(details)} moved to the Inbox.")
             else:
-                print(f"Project '{args.name}' deleted.")
+                print(f"Project '{proj_name}' deleted.")
         except Exception as e:
             print(f"Error deleting project: {e}")
             sys.exit(3)
@@ -319,9 +321,9 @@ def cmd_proj(args, parser=None):
             if new_parent_id:
                 update_args['parent_id'] = new_parent_id
 
-        if 'name' in update_args or 'parent_id' in update_args:
-            eff_name = update_args.get('name', target_obj['name'] if target_obj else '')
-            eff_parent = update_args['parent_id'] if 'parent_id' in update_args else (target_obj.get('parent_id') if target_obj else None)
+        if ('name' in update_args or 'parent_id' in update_args) and target_obj:
+            eff_name = update_args.get('name', target_obj['name'])
+            eff_parent = update_args['parent_id'] if 'parent_id' in update_args else target_obj.get('parent_id')
             norm_eff = normalize_project_name(eff_name)
             if any(
                 p['id'] != target

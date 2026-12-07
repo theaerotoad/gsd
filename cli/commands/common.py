@@ -128,11 +128,35 @@ def normalize_project_name(name):
     return re.sub(r'[\s_-]+', ' ', (name or '').strip()).lower()
 
 
+def format_short_id(obj_id, objs):
+    """Returns 8-char prefix when unique across objs, else the full ID."""
+    prefix = (obj_id or '')[:8]
+    collisions = sum(1 for o in objs if (o.get('id') or '')[:8] == prefix)
+    return obj_id if collisions > 1 else prefix
+
+
 def format_project_id(proj_id, projects):
     """Returns 8-char prefix when unique across active projects, else full UUID."""
-    prefix = (proj_id or '')[:8]
-    collisions = sum(1 for p in projects if (p.get('id') or '')[:8] == prefix)
-    return proj_id if collisions > 1 else prefix
+    return format_short_id(proj_id, projects)
+
+
+def format_project_path(proj_id, projects, pending_adds=None):
+    """Builds the '#Parent/Child' path name for a project, following parent_id links."""
+    if not proj_id:
+        return None
+    if pending_adds and proj_id in pending_adds:
+        return pending_adds[proj_id]
+    parts = []
+    current_id = proj_id
+    seen = set()
+    while current_id and current_id not in seen:
+        seen.add(current_id)
+        proj = next((p for p in projects if p.get('id') == current_id), None)
+        if not proj:
+            break
+        parts.append(proj.get('name', ''))
+        current_id = proj.get('parent_id')
+    return '/'.join(reversed(parts)) if parts else None
 
 
 def get_project_id(client, proj_name, commands=None, errors=None):
@@ -164,7 +188,12 @@ def get_project_id(client, proj_name, commands=None, errors=None):
             return False
 
         def _find_by_id(prefix, projects):
-            matches = [p for p in projects if p.get('id', '').lower().startswith(prefix)]
+            # Exclude the hidden Inbox from #id: candidates (it is reachable via '#inbox')
+            candidates = [
+                p for p in projects
+                if p.get('id') != SYSTEM_INBOX_ID and not p.get('inbox_project')
+            ]
+            matches = [p for p in candidates if p.get('id', '').lower().startswith(prefix)]
             if len(matches) == 1:
                 return matches[0].get('id')
             if len(matches) > 1:
@@ -266,16 +295,44 @@ def get_project_id(client, proj_name, commands=None, errors=None):
 
 
 def get_label_id(client, label_name, commands=None):
+    """Resolves a label by name or 'id:<prefix>'. Raises ValueError on ambiguous names."""
     if not label_name:
         return None
     if label_name.startswith('@'):
         label_name = label_name[1:]
+
+    # Direct ID lookup: id:<prefix> (at least 4 chars), matching the project rule
+    if label_name.lower().startswith('id:'):
+        id_prefix = label_name[3:].strip().lower()
+        if len(id_prefix) < 4:
+            raise ValueError("Error: Label ID must be at least 4 characters.")
+
+        def _find_by_id(prefix):
+            metadata = client.get_cached_metadata()
+            labels = [l for l in metadata.get('labels', []) if not l.get('is_deleted')]
+            matches = [l for l in labels if (l.get('id') or '').lower().startswith(prefix)]
+            if not matches:
+                metadata = client.fetch_metadata()
+                labels = [l for l in metadata.get('labels', []) if not l.get('is_deleted')]
+                matches = [l for l in labels if (l.get('id') or '').lower().startswith(prefix)]
+            if len(matches) == 1:
+                return matches[0].get('id')
+            if len(matches) > 1:
+                hints = ", ".join(f"@id:{format_short_id(l['id'], labels)}" for l in matches)
+                raise ValueError(f"Error: Label ID prefix '{prefix}' is ambiguous ({hints}). Please provide more characters.")
+            raise ValueError(f"Error: No label found matching ID '{prefix}'.")
+
+        return _find_by_id(id_prefix)
+
     lname_lower = label_name.lower()
 
     def _find(name, labels):
-        for l in labels:
-            if l.get('name', '').lower() == name:
-                return l.get('id')
+        matches = [l for l in labels if l.get('name', '').lower() == name]
+        if len(matches) == 1:
+            return matches[0].get('id')
+        if len(matches) > 1:
+            hints = ", ".join(f"@id:{format_short_id(l['id'], labels)}" for l in matches)
+            raise ValueError(f"Error: Label name '{name}' is ambiguous. Use an ID ({hints}).")
         return None
 
     metadata = client.get_cached_metadata()
@@ -312,7 +369,9 @@ __all__ = [
     "resolve_item",
     "resolve_short_id",
     "normalize_project_name",
+    "format_short_id",
     "format_project_id",
+    "format_project_path",
     "get_project_id",
     "get_label_id",
 ]
