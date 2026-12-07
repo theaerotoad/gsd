@@ -135,6 +135,13 @@ class DBLocal extends EventTarget {
                  await this.exec("ALTER TABLE labels ADD COLUMN item_order INTEGER DEFAULT 0");
             }
 
+            // Phase 4b: Label Ownership (per-user scoping)
+            const lOwn = await this.queryOne("SELECT count(*) as c FROM pragma_table_info('labels') WHERE name='added_by_uid'");
+            if (lOwn && lOwn.c === 0) {
+                 this.log("Migrating: Adding added_by_uid to labels");
+                 await this.exec("ALTER TABLE labels ADD COLUMN added_by_uid TEXT");
+            }
+
             await this._createClientTables();
 
         } catch (err) {

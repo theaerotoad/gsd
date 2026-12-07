@@ -116,6 +116,13 @@ def init_db():
             cursor.execute("ALTER TABLE labels ADD COLUMN item_order INTEGER DEFAULT 0")
             conn.commit()
 
+        # Phase 3b Migration: Label Ownership (NULL = legacy, visible to all)
+        cursor.execute("SELECT count(*) FROM pragma_table_info('labels') WHERE name='added_by_uid'")
+        if cursor.fetchone()[0] == 0:
+            print("Migrating: Adding added_by_uid to labels")
+            cursor.execute("ALTER TABLE labels ADD COLUMN added_by_uid TEXT")
+            conn.commit()
+
         # Phase 4 Migration: LWW Resolution
         cursor.execute("SELECT count(*) FROM pragma_table_info('items') WHERE name='updated_at'")
         if cursor.fetchone()[0] == 0:
@@ -147,7 +154,22 @@ def init_db():
     except Exception as e:
         print(f"Migration/Seeding error: {e}")
     
-    conn.close()
+    # Startup check: warn (only) if any user rows differ merely by case.
+    try:
+        check_conn = get_db_connection()
+        cc = check_conn.cursor()
+        cc.execute("""
+            SELECT LOWER(username) AS lname, COUNT(*) AS c
+            FROM users
+            GROUP BY LOWER(username)
+            HAVING COUNT(*) > 1
+        """)
+        for row in cc.fetchall():
+            print(f"WARNING: {row['c']} user rows differ only by case (e.g. '{row['lname']}'). "
+                  "This splits data between accounts. Please merge manually; not auto-merged.")
+        check_conn.close()
+    except Exception as e:
+        print(f"Username case-collision check skipped: {e}")
 
 # --- MIDDLEWARE ---
 
@@ -569,12 +591,24 @@ def process_commands(conn, commands, user_id):
             # --- LABEL COMMANDS ---
             elif cmd_type == 'label_add':
                 lbl_id = args.get('id', temp_id)
-                cursor.execute("INSERT OR IGNORE INTO labels (id, name, color, is_deleted) VALUES (?, ?, ?, 0)", 
-                               (lbl_id, args.get('name'), args.get('color', 30)))
+                cursor.execute("INSERT OR IGNORE INTO labels (id, name, color, is_deleted, added_by_uid) VALUES (?, ?, ?, 0, ?)", 
+                               (lbl_id, args.get('name'), args.get('color', 30), user_id))
                 cursor.execute("INSERT INTO transaction_log (cmd_uuid, table_affected, row_id, operation) VALUES (?, 'labels', ?, 'INSERT')", (cmd_uuid, lbl_id))
 
             elif cmd_type == 'label_update':
                 lbl_id = args.get('id')
+                # Ownership guard: a label with a non-empty owner other than the
+                # acting user may not be mutated (system seeds and legacy
+                # NULL/'' owners stay mutable by anyone).
+                cursor.execute("SELECT added_by_uid FROM labels WHERE id = ?", (lbl_id,))
+                lbl_row = cursor.fetchone()
+                is_system_lbl = isinstance(lbl_id, str) and lbl_id.startswith('00000000-0000-0000-0000-')
+                lbl_owner = lbl_row['added_by_uid'] if lbl_row else None
+                if lbl_row is not None and not is_system_lbl and lbl_owner and lbl_owner != user_id:
+                    cursor.execute("INSERT INTO transaction_log (cmd_uuid, table_affected, row_id, operation) VALUES (?, 'labels', ?, 'SKIP_NOT_OWNER')", (cmd_uuid, lbl_id))
+                    processed_ids.append(cmd_uuid)
+                    continue
+
                 updates = []
                 params = []
                 for f in ['name', 'color', 'item_order']:
@@ -588,6 +622,15 @@ def process_commands(conn, commands, user_id):
 
             elif cmd_type == 'label_delete':
                 lbl_id = args.get('id')
+                cursor.execute("SELECT added_by_uid FROM labels WHERE id = ?", (lbl_id,))
+                lbl_row = cursor.fetchone()
+                is_system_lbl = isinstance(lbl_id, str) and lbl_id.startswith('00000000-0000-0000-0000-')
+                lbl_owner = lbl_row['added_by_uid'] if lbl_row else None
+                if lbl_row is not None and not is_system_lbl and lbl_owner and lbl_owner != user_id:
+                    cursor.execute("INSERT INTO transaction_log (cmd_uuid, table_affected, row_id, operation) VALUES (?, 'labels', ?, 'SKIP_NOT_OWNER')", (cmd_uuid, lbl_id))
+                    processed_ids.append(cmd_uuid)
+                    continue
+
                 cursor.execute("UPDATE labels SET is_deleted = 1 WHERE id = ?", (lbl_id,))
                 cursor.execute("DELETE FROM item_labels WHERE label_id = ?", (lbl_id,))
                 cursor.execute("INSERT INTO transaction_log (cmd_uuid, table_affected, row_id, operation) VALUES (?, 'labels', ?, 'DELETE')", (cmd_uuid, lbl_id))
@@ -669,8 +712,11 @@ def get_delta(conn, client_token, user_id):
                 p_dict['type'] = 'project'
                 updates.append(p_dict)
 
-        # 3. Labels
-        cursor.execute("SELECT * FROM labels")
+        # 3. Labels (own labels + legacy/NULL-owner labels visible to everyone)
+        cursor.execute("""
+            SELECT * FROM labels
+            WHERE added_by_uid IS NULL OR added_by_uid = '' OR added_by_uid = ?
+        """, (user_id,))
         for lbl in cursor.fetchall():
             is_system_lbl = isinstance(lbl['id'], str) and lbl['id'].startswith('00000000-0000-0000-0000-')
             if lbl['is_deleted'] == 1 and not is_system_lbl:
@@ -739,7 +785,9 @@ def get_delta(conn, client_token, user_id):
             elif table == 'labels':
                 cursor.execute("SELECT * FROM labels WHERE id = ?", (row_id,))
                 lbl = cursor.fetchone()
-                if lbl:
+                # Labels owned by another user are never sent (no delete either:
+                # the client never had them).
+                if lbl and (lbl['added_by_uid'] is None or lbl['added_by_uid'] == '' or lbl['added_by_uid'] == user_id):
                     l_dict = dict(lbl)
                     l_dict['type'] = 'label'
                     updates.append(l_dict)

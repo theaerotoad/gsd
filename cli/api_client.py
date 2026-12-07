@@ -49,7 +49,8 @@ class ApiClient:
             "OR id LIKE '00000000-0000-0000-0000-%')"
         )
         label_sql = (
-            f"SELECT * FROM labels WHERE IFNULL(is_deleted, 0) = 0 AND '{self.user_id}' != ''"
+            f"SELECT * FROM labels WHERE IFNULL(is_deleted, 0) = 0 AND '{self.user_id}' != '' "
+            f"AND (added_by_uid IS NULL OR added_by_uid = '' OR added_by_uid = '{self.user_id}')"
         )
 
         projects = self.query(proj_sql)

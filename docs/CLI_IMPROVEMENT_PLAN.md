@@ -343,7 +343,7 @@ All existing NLP tests must still pass.
 - BYDAY ignored in recurrence (matches JS).
 - Web app and CLI can both complete the same recurring task and create two next copies (JS ids are random).
 - `/api/query` raw SQL check is a substring match on the user id (`server.py` ~246). Security, separate task.
-- Labels in full sync are not user-scoped (`server.py` ~673). Separate task.
+- ~~Labels in full sync are not user-scoped (`server.py` ~673). Separate task.~~ **ADDRESSED**: labels are now per-user scoped via `labels.added_by_uid` (server sync filters, ownership guards with `SKIP_NOT_OWNER`, CLI visibility filter). Legacy NULL-owner labels remain visible/mutable to all (grandfathered; candidate for a one-off admin backfill). Known limitation: a `label rm`/`mod` racing another user's claim prints optimistic success (server skips the mutation).
 - Web app can still create duplicate project names (duplicate prevention is CLI-only).
 
 ---

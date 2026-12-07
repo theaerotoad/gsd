@@ -62,7 +62,8 @@ CREATE TABLE IF NOT EXISTS labels (
     color INTEGER,
     item_order INTEGER DEFAULT 0,
     is_favorite INTEGER DEFAULT 0,
-    is_deleted INTEGER DEFAULT 0
+    is_deleted INTEGER DEFAULT 0,
+    added_by_uid TEXT
 );
 
 -- Item <-> Label Join Table

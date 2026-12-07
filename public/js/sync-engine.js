@@ -504,8 +504,9 @@ class SyncEngine extends EventTarget {
                         }
                     }
 
-                    // Strip server-only tracking columns
-                    delete data.added_by_uid;
+                    // Strip server-only tracking columns (but keep label ownership:
+                    // labels are now per-user scoped via added_by_uid)
+                    if (table !== 'labels') delete data.added_by_uid;
                     delete data.section_id;
 
                     // --- INTERCEPT: Boolean Null Coercion ---

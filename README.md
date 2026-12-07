@@ -40,6 +40,8 @@ When typing recurring dates (e.g., `every 3 days`, `every week`), you have two d
 - `gsd label mod <name> [new_name]`: Rename a label or reorder it (`top`, `bottom`, `before:<name>`, `after:<name>`). Renaming onto an existing label's name is refused (case-insensitive); renaming to a different case of its own name is allowed.
 - In `gsd add` and `gsd mod`, labels can also be referenced by ID: `+@id:<prefix>` (and `-@id:<prefix>` to remove).
 
+> **Note:** Labels are personal to each account — two users may each own a label with the same name, and you only see, list, rename, and delete your own. Labels that existed before this change (legacy labels with no owner) remain visible to all users. Logins are case-insensitive: `Todd` and `todd` resolve to the same account.
+
 ---
 
 ## Filter & Query Syntax

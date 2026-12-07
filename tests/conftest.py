@@ -33,7 +33,7 @@ CREATE TABLE transaction_log (id INTEGER PRIMARY KEY AUTOINCREMENT, cmd_uuid TEX
 CREATE TABLE items (id TEXT PRIMARY KEY, content TEXT, project_id TEXT, section_id TEXT, parent_id TEXT, child_order INTEGER, priority INTEGER, due_date TEXT, due_string TEXT, rrule TEXT, checked INTEGER, is_deleted INTEGER, is_archived INTEGER, added_by_uid TEXT, created_at TEXT, updated_at TEXT, completed_at TEXT);
 CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT, color INTEGER, parent_id TEXT, child_order INTEGER, added_by_uid TEXT, is_deleted INTEGER, is_shared INTEGER, is_favorite INTEGER);
 CREATE TABLE collaborators (user_id TEXT, project_id TEXT, role TEXT);
-CREATE TABLE labels (id TEXT PRIMARY KEY, name TEXT, color INTEGER, is_deleted INTEGER, item_order INTEGER);
+CREATE TABLE labels (id TEXT PRIMARY KEY, name TEXT, color INTEGER, is_deleted INTEGER, item_order INTEGER, added_by_uid TEXT);
 CREATE TABLE item_labels (item_id TEXT, label_id TEXT, UNIQUE(item_id, label_id));
 CREATE TABLE saved_filters (id TEXT PRIMARY KEY, user_id TEXT, name TEXT, query TEXT, color INTEGER, item_order INTEGER, is_favorite INTEGER, is_deleted INTEGER);
             """)

@@ -64,7 +64,8 @@ CREATE TABLE IF NOT EXISTS labels (
     name TEXT,
     color INTEGER DEFAULT 30,
     is_deleted INTEGER DEFAULT 0,
-    item_order INTEGER DEFAULT 0
+    item_order INTEGER DEFAULT 0,
+    added_by_uid TEXT
 );
 CREATE TABLE IF NOT EXISTS item_labels (
     item_id TEXT,
@@ -191,6 +192,9 @@ class FakeClient:
         if not has_col("labels", "item_order"):
             cur.execute("ALTER TABLE labels ADD COLUMN item_order INTEGER DEFAULT 0")
 
+        if not has_col("labels", "added_by_uid"):
+            cur.execute("ALTER TABLE labels ADD COLUMN added_by_uid TEXT")
+
     def close(self):
         if self.conn:
             self.conn.close()
@@ -265,13 +269,19 @@ class FakeClient:
         self.conn.commit()
         return pid
 
-    def add_label(self, name, label_id=None, item_order=0):
-        """Directly seed a label into the DB without recording in self.sent."""
+    def add_label(self, name, label_id=None, item_order=0, added_by_uid=None):
+        """Directly seed a label into the DB without recording in self.sent.
+
+        added_by_uid defaults to the seeding client's own user id (per-user
+        scoping); pass added_by_uid=None explicitly... it still stamps the
+        owner. Pass added_by_uid='' or a raw SQL insert for legacy rows.
+        """
         lid = label_id or str(uuid.uuid4())
+        owner = self.user_id if added_by_uid is None else added_by_uid
         cur = self.conn.cursor()
         cur.execute(
-            "INSERT INTO labels (id, name, color, is_deleted, item_order) VALUES (?, ?, 30, 0, ?)",
-            (lid, name, item_order),
+            "INSERT INTO labels (id, name, color, is_deleted, item_order, added_by_uid) VALUES (?, ?, 30, 0, ?, ?)",
+            (lid, name, item_order, owner),
         )
         self.conn.commit()
         return lid
