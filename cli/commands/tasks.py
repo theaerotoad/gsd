@@ -354,6 +354,32 @@ def cmd_undo(args, parser=None):
                 })
                 changed_objs.append({"type": "item", "id": spawn_id, "short_id": spawn_id[:8], "action": "deleted_spawn"})
 
+                # Robustness fallback: for relative ('every!') rules the spawn may
+                # carry a different deterministic id if the client-side 'do'
+                # clock and the server-stamped completed_at straddle a day
+                # boundary. Find the real active spawn by content (mirroring the
+                # JS fuzzy lookup in public/js/sync-engine.js) and delete it too.
+                try:
+                    proj_cond = f"project_id = '{item.get('project_id')}'" if item.get('project_id') else "project_id IS NULL"
+                    lookup_sql = (
+                        "SELECT id, created_at FROM items "
+                        f"WHERE content = '{item.get('content')}' AND rrule = '{item.get('rrule')}' "
+                        "AND IFNULL(checked, 0) = 0 AND IFNULL(is_deleted, 0) = 0 "
+                        f"AND id != '{full_id}' AND {proj_cond} "
+                        "ORDER BY created_at DESC LIMIT 1"
+                    )
+                    matches = client.query(lookup_sql)
+                except Exception:
+                    matches = []
+                for row in (matches or []):
+                    if isinstance(row, dict) and row.get('id') and row['id'] != spawn_id:
+                        commands.append({
+                            "type": "item_delete",
+                            "uuid": str(uuid.uuid4()),
+                            "args": {"id": row['id']}
+                        })
+                        changed_objs.append({"type": "item", "id": row['id'], "short_id": row['id'][:8], "action": "deleted_spawn"})
+
         messages.append(f"Task uncompleted: {sid}")
 
     try:
@@ -804,7 +830,7 @@ def cmd_show(args, parser=None):
     except Exception:
         children = []
 
-    rec_human = _format_rrule(item.get('rrule')) if item.get('rrule') else None
+    rec_human = _format_rrule(item.get('rrule'), item.get('due_string')) if item.get('rrule') else None
 
     if use_json:
         _emit_json({

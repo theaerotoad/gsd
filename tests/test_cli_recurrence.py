@@ -1,3 +1,4 @@
+import datetime
 import json
 import os
 from argparse import Namespace
@@ -119,6 +120,168 @@ def test_undo_removes_spawn(fake_cli, capsys):
     assert orig["checked"] == 0
     spawned = fake_cli.query(f"SELECT is_deleted FROM items WHERE id = '{spawn_id}'")[0]
     assert spawned["is_deleted"] == 1
+
+
+def test_add_relative_recurrence_persists_bang(fake_cli, capsys):
+    gsd.cmd_add(Namespace(text=["water plants every! 3 days"], json=False, dry_run=False))
+    row = fake_cli.query("SELECT content, due_string, rrule FROM items ORDER BY rowid DESC LIMIT 1")[0]
+    assert row["content"] == "water plants"
+    assert "!" in row["due_string"]
+    assert row["rrule"] == "FREQ=DAILY;INTERVAL=3"
+
+
+def test_do_relative_spawns_from_completion(fake_cli, capsys):
+    fake_cli.sync_commands([{
+        "type": "item_add",
+        "args": {
+            "id": "22222222-2222-2222-2222-222222222222",
+            "content": "water plants",
+            "project_id": "00000000-0000-0000-0000-000000000002",
+            "priority": 4,
+            "child_order": 0,
+            "due_date": "2026-12-07T12:00:00",
+            "due_string": "every! 3 days",
+            "rrule": "FREQ=DAILY;INTERVAL=3",
+            "label_ids": [],
+        },
+    }])
+    fake_cli.sent.clear()
+
+    gsd.cmd_do(Namespace(id="22222222", json=False))
+    spawn = fake_cli.sent[-1][1]["args"]
+    # Relative ('every!') recurrence spawns from now (completion time),
+    # not from the stored due date.
+    expected = (datetime.date.today() + datetime.timedelta(days=3)).strftime("%Y-%m-%d")
+    assert spawn["due_date"] == f"{expected}T12:00:00"
+    assert spawn["due_string"] == "every! 3 days"
+    assert spawn["rrule"] == "FREQ=DAILY;INTERVAL=3"
+
+
+def test_undo_relative_removes_spawn(fake_cli, capsys):
+    item_id = "22222222-2222-2222-2222-222222222222"
+    fake_cli.sync_commands([{
+        "type": "item_add",
+        "args": {
+            "id": item_id,
+            "content": "water plants",
+            "project_id": "00000000-0000-0000-0000-000000000002",
+            "priority": 4,
+            "child_order": 0,
+            "due_date": "2026-12-07T12:00:00",
+            "due_string": "every! 3 days",
+            "rrule": "FREQ=DAILY;INTERVAL=3",
+            "label_ids": [],
+        },
+    }])
+    gsd.cmd_do(Namespace(id=item_id[:8], json=False))
+    spawn_id = fake_cli.sent[-1][1]["args"]["id"]
+    fake_cli.sent.clear()
+    capsys.readouterr()
+
+    gsd.cmd_undo(Namespace(id=item_id[:8], json=False))
+
+    batch = fake_cli.sent[0]
+    assert batch[0]["type"] == "item_uncomplete"
+    deletes = [c for c in batch if c["type"] == "item_delete"]
+    assert len(deletes) == 1
+    assert deletes[0]["args"]["id"] == spawn_id
+    spawned = fake_cli.query(f"SELECT is_deleted FROM items WHERE id = '{spawn_id}'")[0]
+    assert spawned["is_deleted"] == 1
+    orig = fake_cli.query(f"SELECT checked FROM items WHERE id = '{item_id}'")[0]
+    assert orig["checked"] == 0
+
+
+def test_undo_relative_fallback_deletes_stray_spawn(fake_cli, capsys):
+    """If the recomputed deterministic spawn id differs from the real spawn
+    (clock drift across a day boundary), a content-based fallback lookup
+    finds and deletes the real spawn."""
+    item_id = "33333333-3333-3333-3333-333333333333"
+    fake_cli.sync_commands([{
+        "type": "item_add",
+        "args": {
+            "id": item_id,
+            "content": "water ferns",
+            "project_id": "00000000-0000-0000-0000-000000000002",
+            "priority": 4,
+            "child_order": 0,
+            "due_date": "2026-12-07T12:00:00",
+            "due_string": "every! 3 days",
+            "rrule": "FREQ=DAILY;INTERVAL=3",
+            "label_ids": [],
+        },
+    }])
+    fake_cli.sent.clear()
+
+    # Complete the item with an explicit completion time just before midnight;
+    # the recomputed spawn id (from the server-stamped completed_at) will then
+    # differ from the id the client-side 'do' would have used.
+    fake_cli.sync_commands([
+        {"type": "item_complete", "args": {"id": item_id}},
+    ])
+    fake_cli.conn.execute(
+        "UPDATE items SET completed_at = '2026-12-07T23:59:00+00:00' WHERE id = ?",
+        (item_id,),
+    )
+    fake_cli.conn.commit()
+
+    # Seed the "real" spawn with a manual id (simulating the client-side do)
+    stray_id = "44444444-4444-4444-4444-444444444444"
+    fake_cli.sync_commands([{
+        "type": "item_add",
+        "args": {
+            "id": stray_id,
+            "content": "water ferns",
+            "project_id": "00000000-0000-0000-0000-000000000002",
+            "priority": 4,
+            "child_order": 0,
+            "due_date": "2026-12-10T12:00:00",
+            "due_string": "every! 3 days",
+            "rrule": "FREQ=DAILY;INTERVAL=3",
+            "label_ids": [],
+        },
+    }])
+    fake_cli.sent.clear()
+    capsys.readouterr()
+
+    gsd.cmd_undo(Namespace(id=item_id[:8], json=False))
+
+    batch = fake_cli.sent[0]
+    assert batch[0]["type"] == "item_uncomplete"
+    deleted_ids = {c["args"]["id"] for c in batch if c["type"] == "item_delete"}
+    # Primary deterministic-id delete is always sent (harmless on a missing id):
+    # completed_at 2026-12-07 + 3 days = 2026-12-10.
+    deterministic = spawned_item_id(item_id, "2026-12-10")
+    assert deterministic in deleted_ids
+    assert deterministic != stray_id
+    # The fallback found and deleted the real spawn
+    assert stray_id in deleted_ids
+    assert fake_cli.query(f"SELECT is_deleted FROM items WHERE id = '{stray_id}'")[0]["is_deleted"] == 1
+
+
+def test_ls_relative_rrule_shows_from_completion(fake_cli, capsys):
+    from cli.commands.common import _format_rrule
+    assert _format_rrule("FREQ=DAILY;INTERVAL=3", "every! 3 days") == "Every 3d (from completion)"
+    assert _format_rrule("FREQ=DAILY;INTERVAL=3", "every 3 days") == "Every 3d"
+    assert _format_rrule("FREQ=WEEKLY;INTERVAL=1", "every monday") == "Weekly"
+
+    fake_cli.sync_commands([{
+        "type": "item_add",
+        "args": {
+            "id": "55555555-5555-5555-5555-555555555555",
+            "content": "water cactus",
+            "project_id": "00000000-0000-0000-0000-000000000002",
+            "priority": 4,
+            "child_order": 0,
+            "due_date": "2099-01-01T12:00:00",
+            "due_string": "every! 3 days",
+            "rrule": "FREQ=DAILY;INTERVAL=3",
+            "label_ids": [],
+        },
+    }])
+    capsys.readouterr()
+    gsd.cmd_ls(Namespace(filter="water cactus", flat=True, json=False))
+    out = capsys.readouterr().out
+    assert "recurs every 3d (from completion)" in out
 
 
 def test_undo_without_spawn_safe(fake_cli, capsys):

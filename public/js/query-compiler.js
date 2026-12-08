@@ -7,6 +7,13 @@ import { parse as parseSmartDate } from '../vendor/smartdate.js';
  * - Sorting: asc:added, desc:due, asc:priority
  */
 
+// Items with no links to non-deleted labels. Shared by the '@no labels'
+// token form and the 'label: no labels' key-value form (mirrors Python).
+const NO_LABELS_SQL =
+    "(SELECT count(*) FROM item_labels il JOIN labels l " +
+    "ON il.label_id = l.id WHERE il.item_id = i.id " +
+    "AND IFNULL(l.is_deleted,0) = 0) = 0";
+
 class QueryCompiler {
     constructor() {
         this.userId = null;
@@ -21,6 +28,9 @@ class QueryCompiler {
 
         // Pre-processing
         query = query.replace(/no priority/gi, 'p4');
+        // '@no labels' would otherwise lex as LABEL 'no' + KEYWORD 'labels';
+        // rewrite it to the key-value form handled by compileKeyValue.
+        query = query.replace(/@no\s+labels\b/gi, 'label: no labels');
         query = query.replace(/\bAND\b/gi, '&').replace(/\bOR\b/gi, '|');
         query = query.replace(/(^|\s)-(?!\d)(?=\S)/g, '$1!'); // Negative '-' to '!'
 
@@ -61,21 +71,23 @@ class QueryCompiler {
         // Note: "all" isn't a special keyword in lexer yet, but tokenize handles generic words as text search.
         // We handle empty specifically:
         if (!cleanedQuery || cleanedQuery === 'all') {
-            return { sql: "1=1", params: [], orderBy };
+            return { sql: "1=1", params: [], orderBy, fallbackTextSearch: false };
         }
 
         try {
             const tokens = this.tokenize(cleanedQuery);
             const ast = this.parse(tokens);
             const res = this.generateSQL(ast);
-            return { ...res, orderBy };
+            return { ...res, orderBy, fallbackTextSearch: false };
         } catch (e) {
             console.error("Query Compile Error:", e);
-            // Fallback: Text search
+            // Fallback: Text search. The fallbackTextSearch flag lets callers
+            // surface a visible warning (mirrors the Python CLI).
             return {
                 sql: "i.content LIKE ?",
                 params: [`%${cleanedQuery}%`],
-                orderBy
+                orderBy,
+                fallbackTextSearch: true
             };
         }
     }
@@ -106,7 +118,7 @@ class QueryCompiler {
 
             // Key:Value pairs (e.g., "due before: today")
             const substr = input.slice(cursor);
-            const keyMatch = substr.match(/^(priority:|project:|label:|section:|due before:|due after:|due on:|due:|date before:|date after:|date:|created before:|created after:|created:|assigned to:|added by:|assigned by:|search:)/i);
+            const keyMatch = substr.match(/^(priority:|project:|label:|context:|section:|due before:|due after:|due on:|due:|date before:|date after:|date:|created before:|created after:|created:|assigned to:|assignee:|added by:|assigned by:|assigner:|search:)/i);
             
             if (keyMatch) {
                 const key = keyMatch[1].toLowerCase().replace(':', '');
@@ -222,6 +234,11 @@ class QueryCompiler {
             if (node.type === 'OR') return `(${visit(node.left)} OR ${visit(node.right)})`;
             if (node.type === 'NOT') return `NOT (${visit(node.operand)})`;
             if (node.type === 'PREDICATE') return compilePredicate(node.token);
+            // Any other node shape (e.g. a dangling leading '&', where the
+            // parser produced left=null) is a malformed expression; throw so
+            // compile() degrades to the warned text-search fallback instead
+            // of emitting invalid SQL like '(NULL AND ...)'.
+            throw new Error('Malformed query expression');
         };
 
         const buildProjectSubquery = (val) => {
@@ -266,7 +283,7 @@ class QueryCompiler {
                     return `i.section_id IN (SELECT id FROM sections WHERE name LIKE ? AND is_deleted=0)`;
 
                 case 'LABEL':
-                    if (val === 'no labels') return `(SELECT count(*) FROM item_labels WHERE item_id = i.id) = 0`;
+                    if (val === 'no labels') return NO_LABELS_SQL;
                     params.push(wild(val));
                     return `i.id IN (SELECT item_id FROM item_labels il JOIN labels l ON il.label_id = l.id WHERE l.name LIKE ? AND l.is_deleted=0)`;
 
@@ -279,6 +296,13 @@ class QueryCompiler {
 
                 case 'KEYWORD':
                     return compileKeyword(val);
+
+                default:
+                    // A bare operator token reached as a predicate (e.g. a
+                    // dangling leading '&'). Throw so compile() degrades to the
+                    // warned text-search fallback instead of emitting null into
+                    // the SQL like '((null AND ...))'.
+                    throw new Error(`Unexpected operator token '${val}' in predicate position`);
             }
         };
 
@@ -353,6 +377,7 @@ class QueryCompiler {
                     return `i.project_id IN (${sub})`;
                 }
                 case 'label':
+                    if (val.trim().toLowerCase() === 'no labels') return NO_LABELS_SQL;
                     params.push(wild(val));
                     return `i.id IN (SELECT item_id FROM item_labels il JOIN labels l ON il.label_id = l.id WHERE l.name LIKE ? AND l.is_deleted=0)`;
                 case 'section':
@@ -392,7 +417,9 @@ class QueryCompiler {
                     params.push(parseDate(val, false));
                     return `i.created_at > ?`;
             }
-            return "1=1";
+            // Unknown filter keys are a hard error: silently matching
+            // everything (the old "1=1" fallback) is indefensible.
+            throw new Error(`Unknown filter '${key}:'`);
         };
 
         const sql = visit(ast);

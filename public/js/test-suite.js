@@ -58,6 +58,22 @@ const QueryCompilerTests = {
         const res = QueryCompiler.compile("#Work/RTSub");
         assert.isTrue(res.sql.includes("parent_id IN"), "Path filter should resolve parent hierarchy");
         assert.isTrue(res.params.includes("RTSub") && res.params.includes("Work"), "Should bind child and parent names");
+    },
+    "label: no labels compiles to a zero-label count subquery": () => {
+        const res = QueryCompiler.compile("label: no labels");
+        assert.isTrue(res.sql.includes("count(*)"), "label: no labels should compile to a count(*) subquery");
+        assert.isTrue(res.params.length === 0, "label: no labels should bind no params");
+        const res2 = QueryCompiler.compile("@no labels");
+        assert.isTrue(res2.sql === res.sql, "@no labels and label: no labels should produce identical SQL");
+    },
+    "Fallback flags text search and unknown keys": () => {
+        // Parse garbage -> text-search fallback with a visible provenance flag
+        const fb = QueryCompiler.compile("bogus&");
+        assert.isTrue(fb.fallbackTextSearch === true, "Unparseable query should set fallbackTextSearch");
+        assert.isTrue(fb.sql.includes("content LIKE"), "Fallback should be a content LIKE search");
+        // A bare keyword is a normal content search, not a fallback
+        const kw = QueryCompiler.compile("bogus");
+        assert.isTrue(!kw.fallbackTextSearch, "Plain keyword search is not a fallback");
     }
 };
 

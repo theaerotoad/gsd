@@ -8,6 +8,7 @@ from cli.commands.common import (
     create_client,
     invalidate_metadata,
     _emit_json,
+    _extract_remainder_flags,
     _print_dry_run,
     normalize_project_name,
     format_project_id,
@@ -104,7 +105,8 @@ def cmd_proj(args, parser=None):
             render_node(root)
 
     elif action == "add":
-        text = " ".join(args.name).strip() if isinstance(args.name, list) else str(args.name).strip()
+        raw_name_tokens, _json, dry_run = _extract_remainder_flags(args.name, args)
+        text = " ".join(raw_name_tokens).strip() if isinstance(raw_name_tokens, list) else str(raw_name_tokens or "").strip()
         if not text:
             print("Error: Project name is required.")
             sys.exit(1)
@@ -194,6 +196,10 @@ def cmd_proj(args, parser=None):
             cmd["args"]["child_order"] = new_order
             commands.extend(reorder_cmds)
 
+        if dry_run:
+            _print_dry_run(commands)
+            return
+
         try:
             client.sync_commands(commands)
             invalidate_metadata()
@@ -282,6 +288,7 @@ def cmd_proj(args, parser=None):
             sys.exit(3)
 
     elif action == "mod":
+        raw_text_tokens, _json, dry_run = _extract_remainder_flags(args.text, args)
         target = get_project_id(client, args.name)
         if target == SYSTEM_INBOX_ID:
             print("Error: Cannot modify Inbox.")
@@ -292,7 +299,7 @@ def cmd_proj(args, parser=None):
             print(f"Error: Project '{args.name}' not found.")
             sys.exit(1)
 
-        text = " ".join(args.text).strip()
+        text = " ".join(raw_text_tokens).strip() if isinstance(raw_text_tokens, list) else str(raw_text_tokens or "").strip()
         if not text:
             print("\nError: Modifications text is required.\n")
             if parser:
@@ -365,6 +372,9 @@ def cmd_proj(args, parser=None):
             })
 
         if commands:
+            if dry_run:
+                _print_dry_run(commands)
+                return
             try:
                 client.sync_commands(commands)
                 invalidate_metadata()

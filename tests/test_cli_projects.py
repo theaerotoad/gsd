@@ -285,6 +285,103 @@ def test_id_prefix_hint_excludes_inbox(fake_cli, capsys):
 # ---------------------------------------------------------------- R7: priority diff format
 
 
+# ---------------------------------------------------------------- proj add/mod --dry-run
+
+
+def test_proj_mod_dry_run_trailing_flag(fake_cli, capsys):
+    """A trailing --dry-run REMAINDER token must not become part of the name."""
+    pid = fake_cli.add_project("OldName")
+    fake_cli.sent.clear()
+    capsys.readouterr()
+
+    gsd.cmd_proj(Namespace(proj_cmd="mod", name="OldName", text=["NewName", "--dry-run"], dry_run=False))
+    out = capsys.readouterr().out
+
+    assert fake_cli.sent == []
+    assert "[DRY RUN]" in out
+    assert "project_update" in out
+    row = fake_cli.query(f"SELECT name FROM projects WHERE id = '{pid}'")[0]
+    assert row["name"] == "OldName"
+
+
+def test_proj_mod_dry_run_native_flag(fake_cli, capsys):
+    pid = fake_cli.add_project("OldName2")
+    fake_cli.sent.clear()
+    capsys.readouterr()
+
+    gsd.cmd_proj(Namespace(proj_cmd="mod", name="OldName2", text=["NewName2"], dry_run=True))
+    out = capsys.readouterr().out
+
+    assert fake_cli.sent == []
+    assert "[DRY RUN]" in out
+    row = fake_cli.query(f"SELECT name FROM projects WHERE id = '{pid}'")[0]
+    assert row["name"] == "OldName2"
+
+
+def test_proj_mod_rename_sends_update(fake_cli, capsys):
+    pid = fake_cli.add_project("RealRename")
+    fake_cli.sent.clear()
+    capsys.readouterr()
+
+    gsd.cmd_proj(Namespace(proj_cmd="mod", name="RealRename", text=["RenamedOk"], dry_run=False))
+    out = capsys.readouterr().out
+
+    assert len(fake_cli.sent) == 1
+    assert [c["type"] for c in fake_cli.sent[0]] == ["project_update"]
+    assert "[DRY RUN]" not in out
+    row = fake_cli.query(f"SELECT name FROM projects WHERE id = '{pid}'")[0]
+    assert row["name"] == "RenamedOk"
+
+
+def test_proj_add_dry_run_sends_nothing(fake_cli, capsys):
+    fake_cli.sent.clear()
+    capsys.readouterr()
+
+    gsd.cmd_proj(Namespace(proj_cmd="add", name=["GhostProj"], parent=None, dry_run=True))
+    out = capsys.readouterr().out
+
+    assert fake_cli.sent == []
+    assert "[DRY RUN]" in out
+    assert "project_add" in out
+    rows = fake_cli.query("SELECT * FROM projects WHERE name = 'GhostProj'")
+    assert rows == []
+
+
+def test_ls_unknown_filter_key_errors(fake_cli, capsys):
+    with pytest.raises(SystemExit) as exc:
+        gsd.cmd_ls(Namespace(filter="assignee:bob", flat=True, json=False))
+    assert exc.value.code == 1
+    assert "Unknown filter 'assignee:'" in capsys.readouterr().out
+
+
+def test_ls_fallback_warns_but_plain_search_does_not(fake_cli, capsys):
+    gsd.cmd_add(Namespace(text=["report Q3 & Q4"]))
+    capsys.readouterr()
+
+    # Unparseable query (dangling '&'): text-search fallback + visible warning.
+    # The fallback searches the whole string, which still matches here.
+    gsd.cmd_ls(Namespace(filter="report Q3 &", flat=True, json=False))
+    out = capsys.readouterr().out
+    assert "Warning: query could not be parsed" in out
+    assert "report Q3 & Q4" in out
+
+    capsys.readouterr()
+    # Plain keyword: normal content search, no warning
+    gsd.cmd_ls(Namespace(filter="Q4", flat=True, json=False))
+    out = capsys.readouterr().out
+    assert "Warning" not in out
+    assert "report Q3 & Q4" in out
+
+
+def test_ls_fallback_warning_in_json(fake_cli, capsys):
+    import json
+    gsd.cmd_ls(Namespace(filter="nothingmatches&", flat=True, json=True))
+    data = json.loads(capsys.readouterr().out)
+    assert data["tasks"] == []
+    assert "warning" in data
+    assert "could not be parsed" in data["warning"]
+
+
 def test_mod_priority_diff_format(fake_cli, capsys):
     gsd.cmd_add(Namespace(text=["Some task p4"]))
     item_id = fake_cli.query("SELECT id FROM items ORDER BY rowid DESC LIMIT 1")[0]["id"]

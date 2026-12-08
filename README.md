@@ -8,6 +8,34 @@ Written for local networks and multi-user, currently with no authentication.
 
 ---
 
+## Multi-User Syncing & Sharing
+
+There is one shared server database; every client (webui, CLI, MCP) syncs against it. There is **no authentication** — usernames are just labels, so anyone can act as anyone. Usernames are case-insensitive (`Todd` and `todd` are the same account).
+
+### What is shared vs. personal
+
+| Shared by everyone who can see it | Personal to each user |
+|---|---|
+| Projects (folders) and their hierarchy (`parent_id`) | Sidebar ordering of projects (drag order) |
+| Tasks, including their project, labels, due dates, priority, and checked state | Labels (each user sees only their own; legacy unowned labels are visible to all) |
+| Project sharing state (the shared-folder icon) | Saved filters |
+
+### How sharing works
+
+- **Share a folder** (webui project dialog, `gsd share add`, or the MCP `share_gsd_project` tool) and the **entire sub-tree** is shared with the recipient — tasks ride along with their project.
+- **Shared from birth**: a folder created or moved *inside* a shared folder automatically inherits its collaborators.
+- **Once shared, always shared**: moving a shared folder out of a shared parent does **not** revoke anyone's access. Access is removed only by an **explicit unshare** (`gsd share rm`, the Remove button in the webui, or `action="unshare"`), which cascades down the sub-tree.
+- Sharing requires the actor to have access to the project. All three clients go through the same server-side sharing core, so behavior is identical everywhere.
+
+### What propagates, and when
+
+- Clients keep a local copy and queue changes; the server applies them and replies with a **delta** (changed rows, plus deletions for rows you can no longer see — e.g. after an unshare). A full resync happens on first connect or after a reset.
+- Live updates are pushed over Server-Sent Events, so other users' views refresh without a manual reload.
+- **Hierarchy moves are shared** (dragging a folder into another folder moves it for everyone); **sibling order is not** — each user's drag arrangement is their own and never affects anyone else's sidebar.
+- Task edits are last-write-wins by timestamp; stale edits arriving out of order are ignored.
+
+---
+
 ## Natural Language Task Entry (NLP)
 
 When adding or modifying a task, the NLP processor automatically extracts metadata like projects, labels, priorities, and due dates directly from what you type.

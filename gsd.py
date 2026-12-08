@@ -102,15 +102,17 @@ def main():
     proj_add = proj_subparsers.add_parser("add", help="Add a new project", epilog="Syntax: gsd proj add <name> [--parent <parent_name>] [top|bottom|before:<name>|after:<name>]")
     proj_add.add_argument("name", nargs="+", help="Project name and modifiers (e.g. #NewProject parent:Work)")
     proj_add.add_argument("--parent", help="Parent project name (e.g. #Work)")
+    proj_add.add_argument("--dry-run", action="store_true", help="Show commands that would be sent without modifying data")
 
     proj_rm = proj_subparsers.add_parser("rm", help="Delete a project")
     proj_rm.add_argument("name", help="Project name")
-    proj_rm.add_argument("--force", action="store_true", help="Delete even when the project contains tasks or sub-projects")
+    proj_rm.add_argument("--force", action="store_true", help="Delete the project even if it has tasks or sub-projects; tasks and sub-projects are moved to #Inbox, never deleted")
     proj_rm.add_argument("--dry-run", action="store_true", help="Show commands that would be sent without deleting")
 
     proj_mod = proj_subparsers.add_parser("mod", help="Modify a project", epilog="Syntax: gsd proj mod <name> [new_name] [parent:<name>] [top|bottom|before:<name>|after:<name>]")
     proj_mod.add_argument("name", help="Target project name")
     proj_mod.add_argument("text", nargs=argparse.REMAINDER, help="Modifications (e.g. 'NewName parent:#Work top')")
+    proj_mod.add_argument("--dry-run", action="store_true", help="Show commands that would be sent without modifying data")
 
     # The 'label' command (with 'context' alias)
     label_parser = subparsers.add_parser("label", aliases=["context"], help="Manage labels (contexts)")

@@ -63,17 +63,22 @@ def _parse_short_ids(id_arg):
     return [s.strip() for s in re.split(r'[,\s]+', raw.strip()) if s.strip()]
 
 
-def _format_rrule(rrule_str):
+def _format_rrule(rrule_str, due_string=None):
     if not rrule_str:
         return ""
     params = dict(part.split('=', 1) for part in rrule_str.split(';') if '=' in part)
     freq = params.get('FREQ')
     interval = int(params.get('INTERVAL', 1))
+    # '!' in due_string marks a relative recurrence: the next occurrence is
+    # computed from the completion time, not from the stored due date.
+    suffix = " (from completion)" if due_string and '!' in due_string else ""
     if not freq:
-        return "Recurring"
+        return "Recurring" + suffix
     if interval == 1:
-        return {"DAILY": "Daily", "WEEKLY": "Weekly", "MONTHLY": "Monthly", "YEARLY": "Yearly"}.get(freq, "Recurring")
-    return {"DAILY": f"Every {interval}d", "WEEKLY": f"Every {interval}w", "MONTHLY": f"Every {interval}mo", "YEARLY": f"Every {interval}y"}.get(freq, "Recurring")
+        base = {"DAILY": "Daily", "WEEKLY": "Weekly", "MONTHLY": "Monthly", "YEARLY": "Yearly"}.get(freq, "Recurring")
+        return base + suffix
+    base = {"DAILY": f"Every {interval}d", "WEEKLY": f"Every {interval}w", "MONTHLY": f"Every {interval}mo", "YEARLY": f"Every {interval}y"}.get(freq, "Recurring")
+    return base + suffix
 
 
 def _print_dry_run(commands):

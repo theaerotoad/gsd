@@ -33,9 +33,15 @@ def cmd_ls(args, parser=None):
     except QueryError as e:
         _emit_error(f"Error: {e}", use_json=use_json, exit_code=1)
 
+    fallback_warning = None
+    if compiled.get('fallback_text_search'):
+        fallback_warning = (
+            "Warning: query could not be parsed; searched task text for the whole string instead."
+        )
+
     base_sql = """
         SELECT i.id, i.content, i.priority, i.due_date, i.project_id, p.name as project_name, i.parent_id, i.checked,
-               i.rrule, i.completed_at, i.child_order,
+               i.rrule, i.due_string, i.completed_at, i.child_order,
                (SELECT GROUP_CONCAT(l.name) FROM item_labels il JOIN labels l ON il.label_id = l.id WHERE il.item_id = i.id AND IFNULL(l.is_deleted, 0) = 0) as label_names
         FROM items i 
         LEFT JOIN projects p ON i.project_id = p.id
@@ -74,7 +80,10 @@ def cmd_ls(args, parser=None):
                 "rrule": row.get('rrule'),
                 "parent_id": row.get('parent_id'),
             })
-        _emit_json({"tasks": tasks_out})
+        payload = {"tasks": tasks_out}
+        if fallback_warning:
+            payload["warning"] = fallback_warning
+        _emit_json(payload)
         return
 
     tasks_by_id = {row['id']: dict(row, children=[]) for row in results}
@@ -137,7 +146,7 @@ def cmd_ls(args, parser=None):
             except Exception:
                 due = target_date_str if is_checked else f"due:{target_date_str}"
 
-        rrule_text = _format_rrule(node.get('rrule')) if not is_checked and node.get('rrule') else ""
+        rrule_text = _format_rrule(node.get('rrule'), node.get('due_string')) if not is_checked and node.get('rrule') else ""
         if rrule_text:
             rrule_text = f"recurs {rrule_text.lower()}"
 
@@ -160,6 +169,8 @@ def cmd_ls(args, parser=None):
     header = f"As of {now.strftime('%a %b')} {now.day:2} ({now.strftime('%Y-%m-%d')}) {time_str}; Showing {len(results)} tasks"
     if filter_str:
         header += f" matching '{filter_str}'"
+    if fallback_warning:
+        print(fallback_warning)
     print(header + "\n")
 
     if getattr(args, 'flat', False):

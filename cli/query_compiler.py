@@ -8,6 +8,15 @@ class QueryError(ValueError):
     pass
 
 
+# Items with no links to non-deleted labels. Shared by the '@no labels'
+# token form and the 'label: no labels' key-value form.
+_NO_LABELS_SQL = (
+    "(SELECT count(*) FROM item_labels il JOIN labels l "
+    "ON il.label_id = l.id WHERE il.item_id = i.id "
+    "AND IFNULL(l.is_deleted,0) = 0) = 0"
+)
+
+
 class QueryCompiler:
     """
     Python port of the JavaScript QueryCompiler (query-compiler.js).
@@ -24,10 +33,13 @@ class QueryCompiler:
 
     def compile(self, query):
         if not query or not query.strip():
-            return {"sql": "1=1", "params": [], "order_by": None}
+            return {"sql": "1=1", "params": [], "order_by": None, "fallback_text_search": False}
         
         # Pre-processing
         query = re.sub(r'(?i)no priority', 'p4', query)
+        # '@no labels' would otherwise lex as LABEL 'no' + KEYWORD 'labels';
+        # rewrite it to the key-value form handled by compile_key_value.
+        query = re.sub(r'(?i)@no\s+labels\b', 'label: no labels', query)
         query = re.sub(r'(?i)\bAND\b', '&', query)
         query = re.sub(r'(?i)\bOR\b', '|', query)
         query = re.sub(r'(^|\s)-(?!\d)(?=\S)', r'\1!', query)
@@ -55,22 +67,25 @@ class QueryCompiler:
             order_by = "i.child_order ASC, i.priority ASC"
 
         if not cleaned_query or cleaned_query == 'all':
-            return {"sql": "1=1", "params": [], "order_by": order_by}
+            return {"sql": "1=1", "params": [], "order_by": order_by, "fallback_text_search": False}
 
         try:
             tokens = self.tokenize(cleaned_query)
             ast = self.parse(tokens)
             res = self.generate_sql(ast)
             res["order_by"] = order_by
+            res.setdefault("fallback_text_search", False)
             return res
         except QueryError:
             raise
         except Exception as e:
-            # Fallback text search on parse failure
+            # Fallback text search on parse failure. The caller (cmd_ls)
+            # surfaces the fallback_text_search flag as a visible warning.
             return {
                 "sql": "i.content LIKE ?",
                 "params": [f"%{cleaned_query}%"],
-                "order_by": order_by
+                "order_by": order_by,
+                "fallback_text_search": True
             }
 
     # --- 1. LEXER ---
@@ -93,7 +108,7 @@ class QueryCompiler:
                 continue
 
             substr = input_str[cursor:]
-            key_match = re.match(r'(?i)^(priority:|project:|label:|context:|section:|due before:|due after:|due on:|due:|date before:|date after:|date:|created before:|created after:|created:|assigned to:|added by:|assigned by:|search:)', substr)
+            key_match = re.match(r'(?i)^(priority:|project:|label:|context:|section:|due before:|due after:|due on:|due:|date before:|date after:|date:|created before:|created after:|created:|assigned to:|assignee:|added by:|assigned by:|assigner:|search:)', substr)
             
             if key_match:
                 key = key_match.group(1).lower().replace(':', '').strip()
@@ -195,6 +210,13 @@ class QueryCompiler:
             if node['type'] == 'OR': return f"({visit(node['left'])} OR {visit(node['right'])})"
             if node['type'] == 'NOT': return f"NOT ({visit(node['operand'])})"
             if node['type'] == 'PREDICATE': return compile_predicate(node['token'])
+            # Any other node shape (e.g. a dangling leading '&', where the
+            # parser produced left=None) is a malformed expression. Raise a
+            # plain ValueError (NOT QueryError, which compile() re-raises for
+            # hard filter errors) so compile() degrades to the warned
+            # text-search fallback instead of emitting invalid SQL like
+            # '((None AND ...))'.
+            raise ValueError("Malformed query expression")
 
         def build_project_subquery(val):
             parts = [p.strip() for p in val.split('/') if p.strip()]
@@ -237,7 +259,7 @@ class QueryCompiler:
                 
             if ttype == 'LABEL':
                 if val == 'no labels':
-                    return "(SELECT count(*) FROM item_labels WHERE item_id = i.id) = 0"
+                    return _NO_LABELS_SQL
                 params.append(wild(val))
                 return "i.id IN (SELECT item_id FROM item_labels il JOIN labels l ON il.label_id = l.id WHERE l.name LIKE ? AND l.is_deleted=0)"
                 
@@ -247,9 +269,16 @@ class QueryCompiler:
                 
             if ttype == 'KEY_VALUE':
                 return compile_key_value(token['key'], token['value'])
-                
+
             if ttype == 'KEYWORD':
                 return compile_keyword(val)
+
+            # A bare operator token reached as a predicate (e.g. a dangling
+            # leading '&'). Raise a plain ValueError (NOT QueryError, which
+            # compile() re-raises for hard filter errors) so compile() degrades
+            # to the warned text-search fallback instead of emitting None into
+            # the SQL like '((None AND ...))'.
+            raise ValueError(f"Unexpected operator token '{val}' in predicate position")
 
         def compile_keyword(word):
             lc = word.lower()
@@ -330,6 +359,9 @@ class QueryCompiler:
             raise QueryError(f"Could not understand date '{s}'")
 
         def compile_key_value(key, val):
+            if key in ('label', 'context') and val.strip().lower() == 'no labels':
+                return _NO_LABELS_SQL
+
             if key == 'priority':
                 digits = re.sub(r'\D', '', val)
                 if not digits or int(digits) not in (1, 2, 3, 4):
@@ -385,7 +417,7 @@ class QueryCompiler:
             elif key == 'created after':
                 params.append(parse_date_internal(val, False))
                 return "i.created_at > ?"
-            return "1=1"
+            raise QueryError(f"Unknown filter '{key}:'")
 
         sql = visit(ast)
         return {"sql": sql, "params": params}

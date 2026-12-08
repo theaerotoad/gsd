@@ -851,6 +851,9 @@ const App = {
 
             for (const qStr of subQueries) {
                 const compiled = QueryCompiler.compile(qStr);
+                if (compiled.fallbackTextSearch) {
+                    this._warnQueryFallback(qStr);
+                }
                 const sql = this._buildSql(compiled.sql, compiled.orderBy);
                 const tasks = await dbLocal.query(sql, compiled.params);
                 results.push({
@@ -889,6 +892,9 @@ const App = {
             params.push(f.id);
         } else if (f.type === 'custom') {
             const compiled = QueryCompiler.compile(f.raw);
+            if (compiled.fallbackTextSearch) {
+                this._warnQueryFallback(f.raw);
+            }
             whereClause = compiled.sql;
             params = compiled.params;
             orderByClause = compiled.orderBy;
@@ -896,6 +902,9 @@ const App = {
             const filter = await dbLocal.queryOne("SELECT query FROM saved_filters WHERE id=?", [f.id]);
             if(filter) {
                 const compiled = QueryCompiler.compile(filter.query);
+                if (compiled.fallbackTextSearch) {
+                    this._warnQueryFallback(filter.query);
+                }
                 whereClause = compiled.sql;
                 params = compiled.params;
                 orderByClause = compiled.orderBy;
@@ -909,6 +918,18 @@ const App = {
         
         uiRenderer.renderList(tasks, projectHierarchy, this.pendingScrollToId);
         this.pendingScrollToId = null; // Reset after render
+    },
+
+    _warnQueryFallback(queryStr) {
+        // The query compiler could not parse the filter and degraded to a
+        // plain content text search; make that visible instead of silent.
+        const msg = `Could not parse filter "${queryStr}"; searched task text instead.`;
+        try {
+            this.showToast(msg);
+        } catch (e) {}
+        if (typeof console !== 'undefined') {
+            console.warn('Query fallback to text search:', msg);
+        }
     },
 
     _buildSql(whereClause, orderBy) {

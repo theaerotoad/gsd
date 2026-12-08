@@ -218,6 +218,8 @@ def execute_gsd_cli(command_args: list, username: str = None) -> str:
       Projects: ['proj', 'ls', '--ids', '--json'] or ['proj', 'rm', 'OldProj', '--force']
       Help:     ['help', 'mod']
       Batch:    [['proj', 'mod', 'OldProj', 'NewProj'], ['mod', 'abcd1234', '+@calls'], ['ls', '--json']]
+    Note: 'proj rm --force' moves tasks/sub-projects to #Inbox; it never deletes tasks.
+    'proj add'/'proj mod' support --dry-run (shows the commands that would be sent).
     Non-zero CLI exit codes are appended as '[exit code N]'.
     """
     try:
