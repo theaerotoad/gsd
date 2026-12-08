@@ -29,6 +29,7 @@ from cli.commands.tasks import (
 from cli.commands.projects import cmd_proj
 from cli.commands.labels import cmd_label
 from cli.commands.ls import cmd_ls
+from cli.commands.share import cmd_share
 
 
 class GSDParser(argparse.ArgumentParser):
@@ -129,6 +130,25 @@ def main():
     label_mod.add_argument("name", help="Target label name")
     label_mod.add_argument("text", nargs=argparse.REMAINDER, help="Modifications (e.g. 'newname top')")
 
+    # The 'share' command
+    share_parser = subparsers.add_parser("share", help="Share projects (folders) with other users", epilog="Sharing cascades into sub-folders; new sub-folders inherit shares. Revocation is explicit (share rm).")
+    share_subparsers = share_parser.add_subparsers(dest="share_cmd", required=True)
+
+    share_add = share_subparsers.add_parser("add", help="Share a project (and its sub-folders) with a user")
+    share_add.add_argument("name", help="Project name/path (e.g. #Work/Sub or #id:<prefix>)")
+    share_add.add_argument("username", help="Target username")
+    share_add.add_argument("--dry-run", action="store_true", help="Show the request that would be made without sharing")
+
+    share_rm = share_subparsers.add_parser("rm", help="Revoke a user's access to a project (cascades down)")
+    share_rm.add_argument("name", help="Project name/path")
+    share_rm.add_argument("username", help="Target username")
+    share_rm.add_argument("--dry-run", action="store_true", help="Show the request that would be made without revoking")
+
+    share_ls = share_subparsers.add_parser("ls", help="List collaborators on a project")
+    share_ls.add_argument("name", help="Project name/path")
+    share_ls.add_argument("--json", action="store_true", help="Output result as JSON")
+    share_ls.add_argument("--ids", action="store_true", help="Show 8-character user IDs")
+
     # The 'help' command
     help_parser = subparsers.add_parser("help", help="Show help for gsd or a specific subcommand")
     help_parser.add_argument("topic", nargs="*", help="Subcommand to show help for (e.g. 'add', 'proj rm')")
@@ -173,6 +193,8 @@ def main():
             cmd_proj(args, proj_subparsers.choices[args.proj_cmd] if args.proj_cmd else subparsers.choices["proj"])
         elif args.command in ["label", "context"]:
             cmd_label(args, label_subparsers.choices[args.label_cmd] if args.label_cmd else subparsers.choices[args.command])
+        elif args.command == "share":
+            cmd_share(args, share_subparsers.choices[args.share_cmd] if args.share_cmd else subparsers.choices["share"])
     except requests.RequestException as e:
         print(f"Backend error: {e}")
         sys.exit(3)

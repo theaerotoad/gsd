@@ -146,6 +146,65 @@ def execute_gsd_sync_commands(username: str, commands: list) -> str:
 
 
 @mcp.tool()
+def share_gsd_project(username: str, project: str, target_username: str, action: str = "share") -> str:
+    """
+    Manage sharing of a project (folder) with another user.
+
+    - 'action': "share" (default), "unshare" (explicit revocation), or "list".
+    - 'project' accepts '#Name', '#Parent/Child' paths, or id prefixes.
+    - Sharing CASCADES into all sub-folders (tasks are visible via their project).
+    - New sub-folders created inside a shared folder inherit its collaborators
+      automatically; moving folders around never changes access.
+    - Access is ONLY removed by explicit unshare ("once shared, always shared"
+      applies to hierarchy moves, not to revocation).
+    - 'username' is the acting user, 'target_username' the recipient.
+
+    NOTE: this LAN instance has no authentication — anyone may act as any user.
+
+    The equivalent CLI route also works via execute_gsd_cli:
+    ['share', 'add'|'rm'|'ls', <project>, <target_username>].
+    """
+    payload = {
+        "username": username,
+        "project_id": project,
+        "target_username": target_username,
+    }
+    url = f"{CONFIG['SERVER_URL']}/api/shares"
+    try:
+        if action == "list":
+            res = requests.get(url, params={
+                "username": username,
+                "project_id": project,
+            }, timeout=10)
+        elif action == "share":
+            res = requests.post(url, json=payload, timeout=10)
+        elif action == "unshare":
+            res = requests.delete(url, json=payload, timeout=10)
+        else:
+            return f"API Error: Unknown action '{action}'. Use 'share', 'unshare', or 'list'."
+
+        if res.ok:
+            return json.dumps(res.json(), indent=2)
+        try:
+            err = res.json().get("error")
+            if err:
+                return f"API Error: {err}"
+        except json.JSONDecodeError:
+            pass
+        return f"API Error: HTTP {res.status_code} | Response: {res.text}"
+    except requests.RequestException as e:
+        err = str(e)
+        if e.response is not None:
+            try:
+                err_json = e.response.json()
+                if "error" in err_json:
+                    return f"API Error: {err_json['error']}"
+            except (json.JSONDecodeError, AttributeError):
+                err += f" | Response: {e.response.text}"
+        return f"Error connecting to server: {err}"
+
+
+@mcp.tool()
 def execute_gsd_cli(command_args: list, username: str = None) -> str:
     """
     Execute GTD/GSD CLI command(s) directly as if typed in the terminal.

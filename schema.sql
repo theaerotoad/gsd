@@ -112,3 +112,14 @@ CREATE TABLE IF NOT EXISTS collaborators (
     FOREIGN KEY(user_id) REFERENCES users(id),
     FOREIGN KEY(project_id) REFERENCES projects(id)
 );
+
+-- Per-user sidebar ordering of projects. Hierarchy (parent_id) stays shared;
+-- sibling ORDER is a personal view preference so one user's drag never
+-- rearranges another user's sidebar.
+CREATE TABLE IF NOT EXISTS project_view_orders (
+    user_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    sort_key REAL NOT NULL,
+    updated_at TEXT,
+    PRIMARY KEY (user_id, project_id)
+);

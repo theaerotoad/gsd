@@ -4,6 +4,20 @@ import pytest
 import gsd
 
 
+def test_project_reorder_is_per_user_local(fake_cli):
+    """project_reorder writes only the acting user's rows; shared
+    projects.child_order is never touched."""
+    pid = fake_cli.add_project("ReorderMe", child_order=5)
+    fake_cli.sync_commands([
+        {"type": "project_reorder", "args": {"id": pid, "sort_key": 7.5}}
+    ])
+
+    row = fake_cli.query(f"SELECT sort_key FROM project_view_orders WHERE user_id = '{fake_cli.user_id}'")[0]
+    assert row["sort_key"] == 7.5
+    shared = fake_cli.query(f"SELECT child_order FROM projects WHERE id = '{pid}'")[0]
+    assert shared["child_order"] == 5
+
+
 def test_quoted_project_with_space(fake_cli, capsys):
     pid = fake_cli.add_project("TSS Business")
     gsd.cmd_add(Namespace(text=['Review contract #"TSS Business"']))

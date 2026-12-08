@@ -115,6 +115,7 @@ class FakeClient:
             cur.executescript(FALLBACK_SCHEMA)
 
         self._ensure_migrations(cur)
+        self._ensure_client_schema(cur)
 
         cur.execute(
             "INSERT OR IGNORE INTO users (id, username) VALUES (?, ?)",
@@ -149,6 +150,18 @@ class FakeClient:
                 )
 
         self.conn.commit()
+
+    def _ensure_client_schema(self, cur):
+        """Client-side tables (per-user view preferences) not in schema.sql."""
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS project_view_orders (
+                user_id TEXT NOT NULL,
+                project_id TEXT NOT NULL,
+                sort_key REAL NOT NULL,
+                updated_at TEXT,
+                PRIMARY KEY (user_id, project_id)
+            )
+        """)
 
     def _ensure_migrations(self, cur):
         def has_col(table, col):
@@ -247,7 +260,31 @@ class FakeClient:
             c.setdefault("created_at", now_iso)
             enriched.append(c)
 
-        processed = server.process_commands(self.conn, enriched, self.user_id)
+        # project_reorder is handled locally (per-user, no propagation)
+        local_cmds = [c for c in enriched if c.get("type") != "project_reorder"]
+        processed = server.process_commands(self.conn, local_cmds, self.user_id)
+        for c in enriched:
+            if c.get("type") != "project_reorder":
+                continue
+            args = c.get("args", {})
+            orders = args.get("orders")
+            if orders is None and args.get("id") is not None and args.get("sort_key") is not None:
+                orders = [{"project_id": args.get("id"), "sort_key": args.get("sort_key")}]
+            ts = c.get("created_at") or now_iso
+            cur = self.conn.cursor()
+            for o in orders or []:
+                pid = o.get("project_id") or o.get("id")
+                sk = o.get("sort_key")
+                if pid is None or sk is None:
+                    continue
+                cur.execute("""
+                    INSERT INTO project_view_orders (user_id, project_id, sort_key, updated_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(user_id, project_id)
+                    DO UPDATE SET sort_key = excluded.sort_key, updated_at = excluded.updated_at
+                """, (self.user_id, pid, float(sk), ts))
+            self.conn.commit()
+            processed.append(c.get("uuid"))
         self.sent.append(enriched)
         return {"status": "ok", "processed": processed}
 
@@ -268,6 +305,82 @@ class FakeClient:
         )
         self.conn.commit()
         return pid
+
+    def add_user(self, username, user_id=None):
+        """Directly seed a user row for sharing tests."""
+        uid = user_id or str(uuid.uuid4())
+        cur = self.conn.cursor()
+        cur.execute("INSERT OR IGNORE INTO users (id, username) VALUES (?, ?)", (uid, username))
+        self.conn.commit()
+        return uid
+
+    def share_project(self, project, target_username):
+        """In-process equivalent of POST /api/shares via the real sharing core."""
+        import server as srv
+        cur = self.conn.cursor()
+        target = srv._resolve_user(cur, target_username)
+        if not target:
+            raise RuntimeError(f"User '{target_username}' not found (while trying to share)")
+        proj = srv._resolve_project_ref(cur, project)
+        if not proj:
+            raise RuntimeError("Project not found (while trying to share)")
+        if not srv._is_system_project(proj['id']) and not srv._can_access(cur, self.user_id, proj['id']):
+            raise RuntimeError("You don't have access to that project (while trying to share)")
+        subtree = srv._project_subtree_ids(cur, proj['id'])
+        srv._grant_access(cur, self.user_id, subtree, target['id'])
+        self.conn.commit()
+        return {
+            "ok": True,
+            "project_id": proj['id'],
+            "shared_with": target['username'],
+            "cascaded": max(len(subtree) - 1, 0),
+        }
+
+    def unshare_project(self, project, target_username):
+        """In-process equivalent of DELETE /api/shares via the real sharing core."""
+        import server as srv
+        cur = self.conn.cursor()
+        target = srv._resolve_user(cur, target_username)
+        if not target:
+            raise RuntimeError(f"User '{target_username}' not found (while trying to unshare)")
+        proj = srv._resolve_project_ref(cur, project)
+        if not proj:
+            raise RuntimeError("Project not found (while trying to unshare)")
+        if not srv._is_system_project(proj['id']) and not srv._can_access(cur, self.user_id, proj['id']):
+            raise RuntimeError("You don't have access to that project (while trying to unshare)")
+        subtree = srv._project_subtree_ids(cur, proj['id'])
+        revoked = srv._revoke_access(cur, subtree, target['id'])
+        self.conn.commit()
+        return {
+            "ok": True,
+            "project_id": proj['id'],
+            "revoked": revoked,
+            "cascaded": max(len(subtree) - 1, 0),
+        }
+
+    def list_shares(self, project):
+        """In-process equivalent of GET /api/shares via the real sharing core."""
+        import server as srv
+        cur = self.conn.cursor()
+        proj = srv._resolve_project_ref(cur, project)
+        if not proj:
+            raise RuntimeError("Project not found (while trying to list)")
+        if not srv._is_system_project(proj['id']) and not srv._can_access(cur, self.user_id, proj['id']):
+            raise RuntimeError("You don't have access to that project (while trying to list)")
+        cur.execute("""
+            SELECT u.username, u.id, c.role FROM collaborators c
+            JOIN users u ON u.id = c.user_id
+            WHERE c.project_id = ?
+        """, (proj['id'],))
+        shares = []
+        for r in cur.fetchall():
+            shares.append({
+                "username": r['username'],
+                "user_id": r['id'],
+                "role": r['role'],
+                "is_owner": r['id'] == proj['added_by_uid'],
+            })
+        return shares
 
     def add_label(self, name, label_id=None, item_order=0, added_by_uid=None):
         """Directly seed a label into the DB without recording in self.sent.

@@ -11,6 +11,7 @@ from cli.commands.tasks import (
 from cli.commands.projects import cmd_proj
 from cli.commands.labels import cmd_label
 from cli.commands.ls import cmd_ls
+from cli.commands.share import cmd_share
 
 __all__ = [
     "cmd_add",
@@ -24,4 +25,5 @@ __all__ = [
     "cmd_proj",
     "cmd_label",
     "cmd_ls",
+    "cmd_share",
 ]

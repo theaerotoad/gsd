@@ -84,6 +84,64 @@ class ApiClient:
         with open(Config.CACHE_FILE, 'r') as f:
             return json.load(f)
 
+    def share_project(self, project, target_username):
+        """Shares a project (cascades to sub-folders) with a target user."""
+        if not self.user_id:
+            self.login()
+
+        payload = {
+            "user_id": self.user_id,
+            "project_id": project,
+            "target_username": target_username,
+        }
+        res = requests.post(f"{self.base_url}/api/shares", json=payload, timeout=10)
+        self._raise_share_error(res, "share")
+        return res.json()
+
+    def unshare_project(self, project, target_username):
+        """Explicitly revokes a user's access (cascades to sub-folders)."""
+        if not self.user_id:
+            self.login()
+
+        payload = {
+            "user_id": self.user_id,
+            "project_id": project,
+            "target_username": target_username,
+        }
+        res = requests.delete(f"{self.base_url}/api/shares", json=payload, timeout=10)
+        self._raise_share_error(res, "unshare")
+        return res.json()
+
+    def list_shares(self, project):
+        """Lists collaborators on a project."""
+        if not self.user_id:
+            self.login()
+
+        res = requests.get(
+            f"{self.base_url}/api/shares",
+            params={"user_id": self.user_id, "project_id": project},
+            timeout=10,
+        )
+        self._raise_share_error(res, "list")
+        return res.json()
+
+    @staticmethod
+    def _raise_share_error(res, action):
+        if res.status_code in (200, 201) or res.ok:
+            return
+        try:
+            msg = res.json().get("error")
+        except Exception:
+            msg = None
+        if msg is None:
+            if res.status_code == 404:
+                msg = "Project or user not found"
+            elif res.status_code == 403:
+                msg = "You don't have access to that project"
+            else:
+                msg = res.text or f"HTTP {res.status_code}"
+        raise RuntimeError(f"{msg} (while trying to {action})")
+
     def sync_commands(self, commands):
         """Sends mutation commands to the backend."""
         if not self.user_id:

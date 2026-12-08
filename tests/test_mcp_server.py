@@ -101,6 +101,75 @@ def test_mcp_execute_sync_commands(mock_post):
     assert 'created_at' in cmd
 
 
+# --- share_gsd_project tool tests ---
+
+def _mock_shares_response(payload, status_code=200):
+    class MockResponse:
+        def __init__(self):
+            self._payload = payload
+            self.status_code = status_code
+            self.ok = status_code < 400
+            self.text = json.dumps(payload)
+
+        def json(self):
+            return self._payload
+
+        def raise_for_status(self):
+            if not self.ok:
+                from requests.exceptions import HTTPError
+                raise HTTPError(f"HTTP Error {self.status_code}", response=self)
+    return MockResponse()
+
+
+@patch('mcp_server.requests.post', return_value=_mock_shares_response({"ok": True, "shared_with": "bob", "cascaded": 1}))
+def test_mcp_share_gsd_project_share(mock_post):
+    res = mcp_server.share_gsd_project('alice', '#Work', 'bob')
+    data = json.loads(res)
+    assert data['ok'] is True
+    assert data['cascaded'] == 1
+    call = mock_post.call_args
+    assert call[0][0].endswith('/api/shares')
+    body = call[1]['json']
+    assert body['username'] == 'alice'
+    assert body['project_id'] == '#Work'
+    assert body['target_username'] == 'bob'
+
+
+@patch('mcp_server.requests.delete', return_value=_mock_shares_response({"ok": True, "revoked": 2}))
+def test_mcp_share_gsd_project_unshare(mock_delete):
+    res = mcp_server.share_gsd_project('alice', '#Work', 'bob', action='unshare')
+    data = json.loads(res)
+    assert data['revoked'] == 2
+    assert mock_delete.call_args[0][0].endswith('/api/shares')
+
+
+@patch('mcp_server.requests.get', return_value=_mock_shares_response([{"username": "alice", "role": "writer", "is_owner": True}]))
+def test_mcp_share_gsd_project_list(mock_get):
+    res = mcp_server.share_gsd_project('alice', '#Work', '', action='list')
+    data = json.loads(res)
+    assert data[0]['username'] == 'alice'
+    assert mock_get.call_args[1]['params']['project_id'] == '#Work'
+
+
+@patch('mcp_server.requests.post', return_value=_mock_shares_response({"error": "User 'ghost' not found."}, status_code=404))
+def test_mcp_share_gsd_project_404(mock_post):
+    res = mcp_server.share_gsd_project('alice', '#Work', 'ghost')
+    assert res.startswith("API Error:")
+    assert "not found" in res
+
+
+@patch('mcp_server.requests.post', return_value=_mock_shares_response({"error": "You don't have access to that project."}, status_code=403))
+def test_mcp_share_gsd_project_403(mock_post):
+    res = mcp_server.share_gsd_project('alice', '#Work', 'bob')
+    assert res.startswith("API Error:")
+    assert "access" in res
+
+
+def test_mcp_share_gsd_project_bad_action():
+    res = mcp_server.share_gsd_project('alice', '#Work', 'bob', action='explode')
+    assert res.startswith("API Error:")
+
+
 @patch('mcp_server.subprocess.run')
 def test_mcp_execute_gsd_cli(mock_run):
     mock_run.return_value.stdout = "Added task: Test (ID: 12345678)"

@@ -167,6 +167,7 @@ const Managers = {
             parentSelect.value = project.parent_id || "";
             shareSection.classList.remove('hidden');
             delBtn.classList.remove('hidden');
+            this.renderShareList();
         } else {
             title.textContent = "Add Project";
             shareSection.classList.add('hidden');
@@ -177,15 +178,102 @@ const Managers = {
         nameInput.focus();
     },
 
-    async handleShare() {
-        const username = prompt("Enter username to share with:");
-        if (username && this.activeProject) {
-            await syncEngine.queueCommand('project_share', {
-                id: this.activeProject.id,
-                username: username
+    async renderShareList() {
+        const listEl = document.getElementById('proj-share-list');
+        if (!listEl || !this.activeProject) return;
+        listEl.innerHTML = '<div class="text-xs text-gray-400 italic">Loading…</div>';
+
+        const username = localStorage.getItem('username') || '';
+        try {
+            const res = await fetch(`${CONFIG.API_SHARES}?username=${encodeURIComponent(username)}&project_id=${encodeURIComponent(this.activeProject.id)}`);
+            if (!res.ok) {
+                const err = await res.json().catch(() => ({}));
+                listEl.innerHTML = `<div class="text-xs text-red-400">${err.error || 'Could not load collaborators.'}</div>`;
+                return;
+            }
+            const shares = await res.json();
+            listEl.innerHTML = '';
+            shares.forEach(s => {
+                const row = document.createElement('div');
+                row.className = 'flex items-center justify-between text-sm';
+                const nameSpan = document.createElement('span');
+                nameSpan.className = 'text-gray-700 dark:text-gray-200';
+                nameSpan.textContent = s.is_owner ? `${s.username} (owner)` : s.username;
+                row.appendChild(nameSpan);
+                if (!s.is_owner) {
+                    const rmBtn = document.createElement('button');
+                    rmBtn.type = 'button';
+                    rmBtn.className = 'text-xs text-red-500 hover:underline';
+                    rmBtn.textContent = 'Remove';
+                    rmBtn.onclick = () => this.handleUnshare(s.username);
+                    row.appendChild(rmBtn);
+                }
+                listEl.appendChild(row);
             });
-            alert("Share request sent.");
+            if (!shares.length) {
+                listEl.innerHTML = '<div class="text-xs text-gray-400 italic">Not shared yet.</div>';
+            }
+        } catch (e) {
+            listEl.innerHTML = `<div class="text-xs text-red-400">Error: ${e.message}</div>`;
         }
+    },
+
+    async handleShare() {
+        if (!this.activeProject) return;
+        const username = prompt("Enter username to share with:");
+        if (!username) return;
+
+        const currentUser = localStorage.getItem('username') || '';
+        try {
+            const res = await fetch(CONFIG.API_SHARES, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    username: currentUser,
+                    project_id: this.activeProject.id,
+                    target_username: username
+                })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                alert(data.error || 'Share failed');
+                return;
+            }
+            // Optimistic local flag (server-side delta confirms/corrects)
+            await syncEngine.queueCommand('project_update', { id: this.activeProject.id, is_shared: 1 });
+            const cascadeMsg = data.cascaded ? ` (incl. ${data.cascaded} sub-folder(s))` : '';
+            alert(`Shared with ${data.shared_with || username}${cascadeMsg}`);
+            this.renderShareList();
+        } catch (e) {
+            alert(`Share failed: ${e.message}`);
+        }
+    },
+
+    handleUnshare(targetUsername) {
+        if (!this.activeProject) return;
+        this.showConfirm(`Remove ${targetUsername}'s access to this project (and its sub-folders)?`, async () => {
+            const currentUser = localStorage.getItem('username') || '';
+            try {
+                const res = await fetch(CONFIG.API_SHARES, {
+                    method: 'DELETE',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        username: currentUser,
+                        project_id: this.activeProject.id,
+                        target_username: targetUsername
+                    })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    alert(data.error || 'Unshare failed');
+                    return;
+                }
+                alert(`Removed ${targetUsername}${data.revoked > 1 ? ` from ${data.revoked} project(s)` : ''}.`);
+                this.renderShareList();
+            } catch (e) {
+                alert(`Unshare failed: ${e.message}`);
+            }
+        });
     },
 
     // --- FILTER MODAL ---

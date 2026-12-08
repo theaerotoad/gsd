@@ -268,6 +268,313 @@ def test_sync_project_share(client):
     assert len(projects_seen) == 1
     assert projects_seen[0]['name'] == 'Secret Project'
 
+# --- SHARING CORE / REST ENDPOINT TESTS ---
+
+def _mk_proj(client, user_id, name, parent_id=None):
+    pid = str(uuid.uuid4())
+    client.post('/api/sync', json={
+        'user_id': user_id,
+        'sync_token': 0,
+        'commands': [{
+            'uuid': str(uuid.uuid4()),
+            'type': 'project_add',
+            'args': {'id': pid, 'name': name, 'parent_id': parent_id}
+        }]
+    })
+    return pid
+
+def test_rest_share_basic_and_list(client):
+    alice_id = client.post('/api/login', json={'username': 'alice'}).get_json()['user_id']
+    client.post('/api/login', json={'username': 'bob'})
+
+    proj_id = _mk_proj(client, alice_id, 'ShareBase')
+    res = client.post('/api/shares', json={
+        'username': 'alice', 'project_id': proj_id, 'target_username': 'bob'
+    })
+    assert res.status_code == 200
+    data = res.get_json()
+    assert data['ok'] is True
+    assert data['shared_with'] == 'bob'
+    assert data['cascaded'] == 0
+
+    # GET lists collaborators
+    res = client.get(f'/api/shares?username=alice&project_id={proj_id}')
+    assert res.status_code == 200
+    shares = res.get_json()
+    usernames = {s['username'] for s in shares}
+    assert 'alice' in usernames and 'bob' in usernames
+    assert any(s['is_owner'] for s in shares)
+
+def test_rest_share_unknown_user_404(client):
+    alice_id = client.post('/api/login', json={'username': 'alice2'}).get_json()['user_id']
+    proj_id = _mk_proj(client, alice_id, 'NoTarget')
+    res = client.post('/api/shares', json={
+        'username': 'alice2', 'project_id': proj_id, 'target_username': 'ghost'
+    })
+    assert res.status_code == 404
+
+def test_rest_share_unknown_project_404(client):
+    client.post('/api/login', json={'username': 'alice3'})
+    res = client.post('/api/shares', json={
+        'username': 'alice3', 'project_id': 'no-such-project-uuid', 'target_username': 'alice3'
+    })
+    assert res.status_code == 404
+
+def test_rest_share_no_access_403(client):
+    alice_id = client.post('/api/login', json={'username': 'owner4'}).get_json()['user_id']
+    client.post('/api/login', json={'username': 'intruder4'})
+    proj_id = _mk_proj(client, alice_id, 'Private4')
+    res = client.post('/api/shares', json={
+        'username': 'intruder4', 'project_id': proj_id, 'target_username': 'owner4'
+    })
+    assert res.status_code == 403
+
+def test_rest_share_case_insensitive_user(client):
+    alice_id = client.post('/api/login', json={'username': 'kim'}).get_json()['user_id']
+    client.post('/api/login', json={'username': 'grace'})
+    proj_id = _mk_proj(client, alice_id, 'CaseProj')
+    res = client.post('/api/shares', json={
+        'username': 'kim', 'project_id': proj_id, 'target_username': 'GRACE'
+    })
+    assert res.status_code == 200
+    # grace's sync sees the project (granted to the lowercase account)
+    grace_id = client.post('/api/login', json={'username': 'grace'}).get_json()['user_id']
+    sync = client.post('/api/sync', json={'user_id': grace_id, 'sync_token': 0, 'commands': []})
+    seen = [u for u in sync.get_json()['updates'] if u.get('id') == proj_id]
+    assert len(seen) == 1
+
+def test_rest_share_cascade_subtree(client):
+    alice_id = client.post('/api/login', json={'username': 'casc_owner'}).get_json()['user_id']
+    client.post('/api/login', json={'username': 'casc_recv'})
+    a = _mk_proj(client, alice_id, 'CascA')
+    b = _mk_proj(client, alice_id, 'CascB', parent_id=a)
+    item = str(uuid.uuid4())
+    client.post('/api/sync', json={'user_id': alice_id, 'sync_token': 0, 'commands': [
+        {'uuid': str(uuid.uuid4()), 'type': 'item_add', 'args': {'id': item, 'content': 'ct', 'project_id': b}}
+    ]})
+
+    res = client.post('/api/shares', json={
+        'username': 'casc_owner', 'project': 'CascA', 'target_username': 'casc_recv'
+    })
+    assert res.status_code == 200
+    assert res.get_json()['cascaded'] == 1
+
+    recv_id = client.post('/api/login', json={'username': 'casc_recv'}).get_json()['user_id']
+    sync = client.post('/api/sync', json={'user_id': recv_id, 'sync_token': 0, 'commands': []})
+    updates = sync.get_json()['updates']
+    assert any(u.get('id') == a for u in updates)
+    assert any(u.get('id') == b for u in updates)
+    assert any(u.get('id') == item for u in updates)
+
+def test_rest_unshare_revokes_and_recomputes(client, db_conn):
+    alice_id = client.post('/api/login', json={'username': 'un_own'}).get_json()['user_id']
+    client.post('/api/login', json={'username': 'un_recv'})
+    proj_id = _mk_proj(client, alice_id, 'UnshareMe')
+
+    client.post('/api/shares', json={'username': 'un_own', 'project_id': proj_id, 'target_username': 'un_recv'})
+    db_conn.execute("UPDATE projects SET is_shared = 1 WHERE id = ?", (proj_id,))
+    db_conn.commit()
+
+    res = client.delete('/api/shares', json={
+        'username': 'un_own', 'project_id': proj_id, 'target_username': 'un_recv'
+    })
+    assert res.status_code == 200
+    assert res.get_json()['ok'] is True
+
+    row = db_conn.execute("SELECT is_shared FROM projects WHERE id = ?", (proj_id,)).fetchone()
+    assert row[0] == 0
+    collab = db_conn.execute(
+        "SELECT COUNT(*) FROM collaborators WHERE project_id = ? AND user_id != ?", (proj_id, alice_id)
+    ).fetchone()[0]
+    assert collab == 0
+
+def test_inherit_on_create(client):
+    alice_id = client.post('/api/login', json={'username': 'inh_owner'}).get_json()['user_id']
+    client.post('/api/login', json={'username': 'inh_recv'})
+    a = _mk_proj(client, alice_id, 'InhA')
+
+    client.post('/api/shares', json={'username': 'inh_owner', 'project_id': a, 'target_username': 'inh_recv'})
+    recv_id = client.post('/api/login', json={'username': 'inh_recv'}).get_json()['user_id']
+
+    # inh_recv's token captured BEFORE the new sub-folder is created
+    tok = client.post('/api/sync', json={'user_id': recv_id, 'sync_token': 0, 'commands': []}).get_json()['sync_token']
+
+    # inh_owner creates a new sub-folder; inh_recv should inherit automatically
+    c = _mk_proj(client, alice_id, 'InhC', parent_id=a)
+
+    sync = client.post('/api/sync', json={'user_id': recv_id, 'sync_token': tok, 'commands': []})
+    seen = [u for u in sync.get_json()['updates'] if u.get('id') == c]
+    assert len(seen) == 1
+    # Badge flag: a folder created inside a shared folder is shared from birth
+    assert seen[0].get('is_shared') == 1
+
+    # And collaborator rows exist for the new child
+    import server as server_mod
+    c2 = server_mod.get_db_connection()
+    n = c2.execute(
+        "SELECT COUNT(*) FROM collaborators WHERE project_id = ? AND user_id = (SELECT id FROM users WHERE username = 'inh_recv')",
+        (c,)
+    ).fetchone()[0]
+    c2.close()
+    assert n == 1
+
+def test_inherit_on_move_and_retained_after_move_out(client):
+    alice_id = client.post('/api/login', json={'username': 'mv_owner'}).get_json()['user_id']
+    client.post('/api/login', json={'username': 'mv_recv'})
+    client.post('/api/login', json={'username': 'mv_other'})
+    a = _mk_proj(client, alice_id, 'MvShared')
+    b = _mk_proj(client, alice_id, 'MvChild')
+
+    client.post('/api/shares', json={'username': 'mv_owner', 'project_id': a, 'target_username': 'mv_recv'})
+
+    # Move B under shared A -> inherits mv_recv
+    move_res = client.post('/api/sync', json={'user_id': alice_id, 'sync_token': 0, 'commands': [
+        {'uuid': str(uuid.uuid4()), 'type': 'project_update', 'args': {'id': b, 'parent_id': a}}
+    ]})
+    import server as server_mod
+    c2 = server_mod.get_db_connection()
+    n = c2.execute(
+        "SELECT COUNT(*) FROM collaborators WHERE project_id = ? AND user_id = (SELECT id FROM users WHERE username = 'mv_recv')",
+        (b,)
+    ).fetchone()[0]
+    row = c2.execute("SELECT is_shared FROM projects WHERE id = ?", (b,)).fetchone()
+    c2.close()
+    assert n == 1
+    # Drag-in sets the shared badge flag, and the actor's own delta carries it
+    assert row[0] == 1
+    actor_updates = [u for u in move_res.get_json()['updates'] if u.get('id') == b]
+    assert actor_updates and actor_updates[0].get('is_shared') == 1
+
+    # Move shared A's child back out -> access RETAINED (once shared, always shared)
+    client.post('/api/sync', json={'user_id': alice_id, 'sync_token': 0, 'commands': [
+        {'uuid': str(uuid.uuid4()), 'type': 'project_update', 'args': {'id': b, 'parent_id': None}}
+    ]})
+    recv_id = client.post('/api/login', json={'username': 'mv_recv'}).get_json()['user_id']
+    sync = client.post('/api/sync', json={'user_id': recv_id, 'sync_token': 0, 'commands': []})
+    seen = [u for u in sync.get_json()['updates'] if u.get('id') == b]
+    assert len(seen) == 1
+
+def test_unshare_cascade_delta_deletes(client):
+    alice_id = client.post('/api/login', json={'username': 'uc_own'}).get_json()['user_id']
+    client.post('/api/login', json={'username': 'uc_recv'})
+    a = _mk_proj(client, alice_id, 'UcA')
+    b = _mk_proj(client, alice_id, 'UcB', parent_id=a)
+
+    client.post('/api/shares', json={'username': 'uc_own', 'project_id': a, 'target_username': 'uc_recv'})
+    recv_id = client.post('/api/login', json={'username': 'uc_recv'}).get_json()['user_id']
+    tok = client.post('/api/sync', json={'user_id': recv_id, 'sync_token': 0, 'commands': []}).get_json()['sync_token']
+
+    client.delete('/api/shares', json={'username': 'uc_own', 'project_id': a, 'target_username': 'uc_recv'})
+
+    sync = client.post('/api/sync', json={'user_id': recv_id, 'sync_token': tok, 'commands': []})
+    deletes = sync.get_json()['deletes']
+    deleted_ids = {d['id'] for d in deletes}
+    assert a in deleted_ids and b in deleted_ids
+
+def test_sync_share_wrapper_skips_no_access(client):
+    alice_id = client.post('/api/login', json={'username': 'w_own'}).get_json()['user_id']
+    mallory_id = client.post('/api/login', json={'username': 'w_mallory'}).get_json()['user_id']
+    client.post('/api/login', json={'username': 'w_target'})
+    proj_id = _mk_proj(client, alice_id, 'WrapProj')
+
+    # Mallory (no access) sends a legacy project_share command: skipped, not failed
+    res = client.post('/api/sync', json={
+        'user_id': mallory_id,
+        'sync_token': 0,
+        'commands': [{
+            'uuid': str(uuid.uuid4()),
+            'type': 'project_share',
+            'args': {'id': proj_id, 'username': 'w_target'}
+        }]
+    })
+    assert res.status_code == 200
+    cmd_uuids = res.get_json()['processed']
+    assert len(cmd_uuids) == 1  # processed (skipped) but batch didn't fail
+
+    import server as server_mod
+    c2 = server_mod.get_db_connection()
+    n = c2.execute(
+        "SELECT COUNT(*) FROM collaborators WHERE project_id = ? AND user_id = (SELECT id FROM users WHERE username = 'w_target')",
+        (proj_id,)
+    ).fetchone()[0]
+    c2.close()
+    assert n == 0
+
+def test_sync_unshare_command(client):
+    alice_id = client.post('/api/login', json={'username': 'su_own'}).get_json()['user_id']
+    client.post('/api/login', json={'username': 'su_recv'})
+    proj_id = _mk_proj(client, alice_id, 'SyncUnshare')
+    client.post('/api/shares', json={'username': 'su_own', 'project_id': proj_id, 'target_username': 'su_recv'})
+
+    res = client.post('/api/sync', json={
+        'user_id': alice_id,
+        'sync_token': 0,
+        'commands': [{
+            'uuid': str(uuid.uuid4()),
+            'type': 'project_unshare',
+            'args': {'id': proj_id, 'username': 'su_recv'}
+        }]
+    })
+    assert res.status_code == 200
+
+    import server as server_mod
+    c2 = server_mod.get_db_connection()
+    n = c2.execute(
+        "SELECT COUNT(*) FROM collaborators WHERE project_id = ? AND user_id = (SELECT id FROM users WHERE username = 'su_recv')",
+        (proj_id,)
+    ).fetchone()[0]
+    c2.close()
+    assert n == 0
+
+# --- PER-USER PROJECT SIDEBAR ORDERING (project_reorder) ---
+
+def _sync(client, user_id, commands, token=0):
+    return client.post('/api/sync', json={'user_id': user_id, 'sync_token': token, 'commands': commands})
+
+def test_project_reorder_is_per_user(client, db_conn):
+    alice_id = client.post('/api/login', json={'username': 'ro_alice'}).get_json()['user_id']
+    bob_id = client.post('/api/login', json={'username': 'ro_bob'}).get_json()['user_id']
+    p1 = _mk_proj(client, alice_id, 'RoA')
+    p2 = _mk_proj(client, alice_id, 'RoB')
+
+    # Alice rearranges: RoB before RoA
+    res = _sync(client, alice_id, [{
+        'uuid': str(uuid.uuid4()), 'type': 'project_reorder',
+        'args': {'orders': [{'project_id': p2, 'sort_key': 0.5}, {'project_id': p1, 'sort_key': 1.5}]}
+    }])
+    assert res.status_code == 200
+
+    # Shared hierarchy column is untouched
+    row = db_conn.execute("SELECT child_order FROM projects WHERE id = ?", (p1,)).fetchone()
+    assert row[0] in (0, None)
+
+    # Alice's full sync carries her personal order
+    data = _sync(client, alice_id, [], token=0).get_json()
+    orders = {o['project_id']: o['sort_key'] for o in data.get('project_orders', [])}
+    assert orders[p2] == 0.5 and orders[p1] == 1.5
+
+    # Bob's full sync carries HIS order, not Alice's
+    bdata = _sync(client, bob_id, [], token=0).get_json()
+    border = {o['project_id']: o['sort_key'] for o in bdata.get('project_orders', [])}
+    assert p2 not in border or border.get(p2) != 0.5
+
+    # Delta syncs never carry project orders
+    tok = _sync(client, alice_id, [], token=0).get_json()['sync_token']
+    ddata = _sync(client, alice_id, [], token=tok).get_json()
+    assert 'project_orders' not in ddata
+
+def test_project_reorder_batch_form(client):
+    alice_id = client.post('/api/login', json={'username': 'ro_batch'}).get_json()['user_id']
+    p = _mk_proj(client, alice_id, 'RoBatch')
+    res = _sync(client, alice_id, [{
+        'uuid': str(uuid.uuid4()), 'type': 'project_reorder',
+        'args': {'id': p, 'sort_key': 42.0}
+    }])
+    assert res.status_code == 200
+    data = _sync(client, alice_id, [], token=0).get_json()
+    orders = {o['project_id']: o['sort_key'] for o in data.get('project_orders', [])}
+    assert orders[p] == 42.0
+
 def test_sync_item_archive(client):
     user_res = client.post('/api/login', json={'username': 'heidi'})
     user_id = user_res.get_json()['user_id']

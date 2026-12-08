@@ -160,6 +160,17 @@ class DBLocal extends EventTarget {
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP
             );
         `);
+        // Per-user sidebar ordering (personal view preference; hierarchy stays
+        // shared via projects.parent_id). Populated from full-sync payloads.
+        await this.exec(`
+            CREATE TABLE IF NOT EXISTS project_view_orders (
+                user_id TEXT NOT NULL,
+                project_id TEXT NOT NULL,
+                sort_key REAL NOT NULL,
+                updated_at TEXT,
+                PRIMARY KEY (user_id, project_id)
+            );
+        `);
     }
 
     async seedData() {

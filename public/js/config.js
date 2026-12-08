@@ -3,6 +3,7 @@ const CONFIG = {
     API_SCHEMA: "api/schema",
     API_SYNC: "api/sync",
     API_LOGIN: "api/login",
+    API_SHARES: "api/shares",
     ENABLE_DEBUG: true,
     INBOX_PROJECT_ID: "00000000-0000-0000-0000-000000000000",
 

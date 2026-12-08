@@ -131,6 +131,37 @@ def init_db():
             cursor.execute("UPDATE items SET updated_at = created_at")
             conn.commit()
 
+        # Phase 6 Migration: Per-User Project Sidebar Ordering
+        # Sibling ORDER becomes a personal view preference (project_view_orders)
+        # so one user's drag never rearranges another user's sidebar. Existing
+        # global child_order values are seeded into every known user's personal
+        # order so nothing visually shifts on upgrade.
+        cursor.execute("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='project_view_orders'")
+        if cursor.fetchone()[0] == 0:
+            print("Migrating: Creating project_view_orders table")
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS project_view_orders (
+                    user_id TEXT NOT NULL,
+                    project_id TEXT NOT NULL,
+                    sort_key REAL NOT NULL,
+                    updated_at TEXT,
+                    PRIMARY KEY (user_id, project_id)
+                )
+            """)
+            cursor.execute("SELECT id FROM users")
+            all_users = [r['id'] for r in cursor.fetchall()]
+            cursor.execute("SELECT id, child_order FROM projects WHERE IFNULL(is_deleted, 0) = 0")
+            all_projs = cursor.fetchall()
+            now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            for uid in all_users:
+                for p in all_projs:
+                    order = p['child_order'] if p['child_order'] is not None else 0
+                    cursor.execute(
+                        "INSERT OR IGNORE INTO project_view_orders (user_id, project_id, sort_key, updated_at) VALUES (?, ?, ?, ?)",
+                        (uid, p['id'], float(order), now_iso)
+                    )
+            conn.commit()
+
         # Phase 5: Global Seeding (Ensures API queries work before user edits)
         sys_projects = [
             ('00000000-0000-0000-0000-000000000000', 'Inbox', 48, 1),
@@ -382,6 +413,8 @@ def sync():
             "updates": delta['updates'],
             "deletes": delta['deletes']
         }
+        if delta.get('project_orders'):
+            response_data['project_orders'] = delta['project_orders']
         return jsonify(response_data)
     except Exception as e:
         print(f"Sync Error: {e}")
@@ -418,6 +451,355 @@ def proxy_transcribe():
         print(f"Proxy Transcription Error: {error_msg}")
         return jsonify({"error": error_msg}), 502
 
+# --- SHARING CORE ---
+# Single source of truth for share/unshare semantics. The REST endpoints
+# (/api/shares), the sync commands (project_share / project_unshare), and the
+# inherit-on-create / inherit-on-move hooks in process_commands all go through
+# these helpers. Semantics:
+#   * Sharing a folder cascades into its whole subtree (materialized as
+#     collaborators rows, so every existing access check keeps working).
+#   * Folders created or moved into a shared folder inherit its collaborators
+#     automatically ("shared from birth").
+#   * Moving a shared folder OUT of a shared parent never revokes access.
+#     Revocation happens only via explicit unshare (which cascades down).
+
+def _resolve_user(cursor, username):
+    """Case-insensitive, whitespace-tolerant user lookup. Returns Row or None."""
+    if not username:
+        return None
+    cursor.execute(
+        "SELECT id, username FROM users WHERE LOWER(username) = ?",
+        (str(username).strip().lower(),)
+    )
+    return cursor.fetchone()
+
+def _is_system_project(project_id):
+    """True for the seeded system projects (Inbox/Personal/Work)."""
+    return isinstance(project_id, str) and project_id.startswith('00000000-0000-0000-0000-')
+
+def _project_subtree_ids(cursor, project_id):
+    """All non-deleted project ids in the subtree rooted at project_id (inclusive).
+
+    Uses a recursive CTE (SQLite >= 3.8.3); falls back to a Python-side walk
+    on ancient SQLite builds where WITH RECURSIVE is unavailable.
+    """
+    try:
+        cursor.execute("""
+            WITH RECURSIVE tree AS (
+                SELECT id FROM projects WHERE id = ? AND IFNULL(is_deleted, 0) = 0
+                UNION ALL
+                SELECT p.id FROM projects p JOIN tree ON p.parent_id = tree.id
+                WHERE IFNULL(p.is_deleted, 0) = 0
+            )
+            SELECT id FROM tree
+        """, (project_id,))
+        return [r['id'] for r in cursor.fetchall()]
+    except sqlite3.OperationalError:
+        # Fallback: walk parent_id links manually
+        ids = []
+        stack = [project_id]
+        while stack:
+            pid = stack.pop()
+            if pid in ids:
+                continue
+            cursor.execute("SELECT id FROM projects WHERE id = ? AND IFNULL(is_deleted, 0) = 0", (pid,))
+            if not cursor.fetchone():
+                continue
+            ids.append(pid)
+            cursor.execute("SELECT id FROM projects WHERE parent_id = ? AND IFNULL(is_deleted, 0) = 0", (pid,))
+            stack.extend(r['id'] for r in cursor.fetchall())
+        return ids
+
+def _can_access(cursor, user_id, project_id):
+    """True if user_id owns or is a collaborator on the (existing) project."""
+    if not user_id or not project_id:
+        return False
+    cursor.execute("SELECT added_by_uid FROM projects WHERE id = ?", (project_id,))
+    row = cursor.fetchone()
+    if not row:
+        return False
+    if row['added_by_uid'] == user_id:
+        return True
+    cursor.execute("SELECT 1 FROM collaborators WHERE user_id = ? AND project_id = ?", (user_id, project_id))
+    return cursor.fetchone() is not None
+
+def _log_row(cursor, table, row_id, operation):
+    cursor.execute(
+        "INSERT INTO transaction_log (cmd_uuid, table_affected, row_id, operation) VALUES (?, ?, ?, ?)",
+        (str(uuid.uuid4()), table, row_id, operation)
+    )
+
+def _grant_access(cursor, actor_id, project_ids, target_uid):
+    """Materialize access for target_uid over project_ids.
+
+    Inserts collaborator rows, sets is_shared=1, and writes transaction_log
+    rows for each project + its non-deleted items so recipients' next delta
+    picks the rows up. Returns the number of NEWLY granted collaborator rows.
+    """
+    granted = 0
+    for pid in project_ids:
+        cursor.execute(
+            "INSERT OR IGNORE INTO collaborators (user_id, project_id, role) VALUES (?, ?, 'writer')",
+            (target_uid, pid)
+        )
+        if cursor.rowcount and cursor.rowcount > 0:
+            granted += 1
+        cursor.execute("UPDATE projects SET is_shared = 1 WHERE id = ?", (pid,))
+        _log_row(cursor, 'projects', pid, 'INSERT')
+        cursor.execute("SELECT id FROM items WHERE project_id = ? AND IFNULL(is_deleted, 0) = 0", (pid,))
+        for it in cursor.fetchall():
+            _log_row(cursor, 'items', it['id'], 'INSERT')
+    return granted
+
+def _revoke_access(cursor, project_ids, target_uid):
+    """Explicit unshare for target_uid over project_ids (cascade included).
+
+    Deletes collaborator rows, recomputes is_shared (0 only when no non-owner
+    collaborators remain), and TOUCHES each project + its items in the
+    transaction log. The touch is what propagates: on the next delta,
+    recipients for whom the rows are no longer visible receive them as
+    deletes (soft-hide), while the owner still receives them as updates.
+    """
+    revoked = 0
+    for pid in project_ids:
+        cursor.execute("DELETE FROM collaborators WHERE user_id = ? AND project_id = ?", (target_uid, pid))
+        if cursor.rowcount and cursor.rowcount > 0:
+            revoked += 1
+        cursor.execute("""
+            UPDATE projects SET is_shared = 0
+            WHERE id = ?
+              AND NOT EXISTS (
+                SELECT 1 FROM collaborators c
+                WHERE c.project_id = projects.id
+                  AND c.user_id IS NOT projects.added_by_uid
+              )
+        """, (pid,))
+        _log_row(cursor, 'projects', pid, 'UPDATE')
+        cursor.execute("SELECT id FROM items WHERE project_id = ? AND IFNULL(is_deleted, 0) = 0", (pid,))
+        for it in cursor.fetchall():
+            _log_row(cursor, 'items', it['id'], 'UPDATE')
+    return revoked
+
+def _resolve_actor(cursor, data):
+    """Resolves the acting user from a request payload ('user_id' or 'username')."""
+    user_id = data.get('user_id')
+    if user_id:
+        cursor.execute("SELECT id, username FROM users WHERE id = ?", (user_id,))
+        row = cursor.fetchone()
+        if row:
+            return row
+    username = data.get('username')
+    if username:
+        return _resolve_user(cursor, username)
+    return None
+
+def _resolve_project_ref(cursor, ref):
+    """Resolves a project reference to a Row, or None if not found.
+
+    Accepts a raw UUID / id-prefix (hex-ish, >=4 chars), a '#Name' or plain
+    case-insensitive exact name, or a 'Parent/Child' path. Raises ValueError
+    on ambiguity.
+    """
+    if not ref:
+        return None
+    ref = str(ref).strip()
+    if ref.startswith('#'):
+        ref = ref[1:].strip()
+    if len(ref) >= 2 and ref[0] == '"' and ref[-1] == '"':
+        ref = ref[1:-1].strip()
+    if not ref:
+        return None
+
+    # Raw id or id-prefix (hex-ish)
+    if len(ref) >= 4 and all(c in '0123456789abcdefABCDEF-' for c in ref):
+        cursor.execute("SELECT * FROM projects WHERE id LIKE ? AND IFNULL(is_deleted, 0) = 0 LIMIT 2", (ref + '%',))
+        matches = cursor.fetchall()
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            raise ValueError("Project ID prefix is ambiguous. Please provide more characters.")
+        return None
+
+    parts = [p.strip() for p in ref.split('/') if p.strip()]
+    if not parts:
+        return None
+
+    if len(parts) == 1:
+        cursor.execute(
+            "SELECT * FROM projects WHERE LOWER(name) = ? AND IFNULL(is_deleted, 0) = 0",
+            (parts[0].lower(),)
+        )
+        matches = cursor.fetchall()
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            raise ValueError(f"Project name '{parts[0]}' is ambiguous. Use a parent path (Parent/{parts[0]}) or an id.")
+        return None
+
+    # Path walk: 'Parent/Child[/Grandchild]'
+    parent_id = None
+    for seg in parts[:-1]:
+        cursor.execute(
+            "SELECT * FROM projects WHERE LOWER(name) = ? AND IFNULL(parent_id, '') = IFNULL(?, '') AND IFNULL(is_deleted, 0) = 0",
+            (seg.lower(), parent_id or '')
+        )
+        matches = cursor.fetchall()
+        if not matches:
+            return None
+        if len(matches) > 1:
+            raise ValueError(f"Project '{seg}' is ambiguous under its parent. Use an id.")
+        parent_id = matches[0]['id']
+
+    cursor.execute(
+        "SELECT * FROM projects WHERE LOWER(name) = ? AND IFNULL(parent_id, '') = IFNULL(?, '') AND IFNULL(is_deleted, 0) = 0",
+        (parts[-1].lower(), parent_id or '')
+    )
+    matches = cursor.fetchall()
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        raise ValueError(f"Project '{parts[-1]}' is ambiguous under its parent. Use an id.")
+    return None
+
+def _shares_payload():
+    """Share-endpoint input: JSON body merged with query-string fallbacks."""
+    data = request.get_json(silent=True) or {}
+    for k in ('username', 'user_id', 'project', 'project_id', 'target_username'):
+        if k not in data and k in request.args:
+            data[k] = request.args.get(k)
+    return data
+
+# --- REST SHARING ENDPOINTS ---
+
+@app.route('/api/shares', methods=['POST'])
+def create_share():
+    """Share a project (cascades into sub-folders) with a target user."""
+    data = _shares_payload()
+    conn = get_db_connection()
+    try:
+        cursor = conn.cursor()
+        actor = _resolve_actor(cursor, data)
+        if not actor:
+            return jsonify({"error": "User not found (provide 'username' or 'user_id')."}), 404
+        target = _resolve_user(cursor, data.get('target_username'))
+        if not target:
+            return jsonify({"error": f"User '{data.get('target_username')}' not found."}), 404
+        try:
+            proj = _resolve_project_ref(cursor, data.get('project_id') or data.get('project'))
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+        if not proj:
+            return jsonify({"error": "Project not found."}), 404
+        if not _is_system_project(proj['id']) and not _can_access(cursor, actor['id'], proj['id']):
+            return jsonify({"error": "You don't have access to that project."}), 403
+
+        subtree = _project_subtree_ids(cursor, proj['id'])
+        _grant_access(cursor, actor['id'], subtree, target['id'])
+        conn.commit()
+        notify_clients()
+        return jsonify({
+            "ok": True,
+            "project_id": proj['id'],
+            "shared_with": target['username'],
+            "cascaded": max(len(subtree) - 1, 0),
+        })
+    except sqlite3.Error as e:
+        return jsonify({"error": f"Database error: {e}"}), 500
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+    finally:
+        conn.close()
+
+@app.route('/api/shares', methods=['DELETE'])
+def delete_share():
+    """Explicitly revoke a user's access (cascades down the subtree).
+
+    'Once shared, always shared' applies to hierarchy moves, NOT to revocation:
+    access is only ever removed here, by explicit action.
+    """
+    data = _shares_payload()
+    conn = get_db_connection()
+    try:
+        cursor = conn.cursor()
+        actor = _resolve_actor(cursor, data)
+        if not actor:
+            return jsonify({"error": "User not found (provide 'username' or 'user_id')."}), 404
+        target = _resolve_user(cursor, data.get('target_username'))
+        if not target:
+            return jsonify({"error": f"User '{data.get('target_username')}' not found."}), 404
+        try:
+            proj = _resolve_project_ref(cursor, data.get('project_id') or data.get('project'))
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+        if not proj:
+            return jsonify({"error": "Project not found."}), 404
+        if not _is_system_project(proj['id']) and not _can_access(cursor, actor['id'], proj['id']):
+            return jsonify({"error": "You don't have access to that project."}), 403
+
+        subtree = _project_subtree_ids(cursor, proj['id'])
+        revoked = _revoke_access(cursor, subtree, target['id'])
+        conn.commit()
+        notify_clients()
+        return jsonify({
+            "ok": True,
+            "project_id": proj['id'],
+            "revoked": revoked,
+            "cascaded": max(len(subtree) - 1, 0),
+        })
+    except sqlite3.Error as e:
+        return jsonify({"error": f"Database error: {e}"}), 500
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+    finally:
+        conn.close()
+
+@app.route('/api/shares', methods=['GET'])
+def list_shares_endpoint():
+    """List collaborators on a project the actor can access."""
+    data = _shares_payload()
+    conn = get_db_connection()
+    try:
+        cursor = conn.cursor()
+        actor = _resolve_actor(cursor, data)
+        if not actor:
+            return jsonify({"error": "User not found (provide 'username' or 'user_id')."}), 404
+        try:
+            proj = _resolve_project_ref(cursor, data.get('project_id') or data.get('project'))
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+        if not proj:
+            return jsonify({"error": "Project not found."}), 404
+        if not _is_system_project(proj['id']) and not _can_access(cursor, actor['id'], proj['id']):
+            return jsonify({"error": "You don't have access to that project."}), 403
+
+        cursor.execute("""
+            SELECT u.username, u.id, c.role FROM collaborators c
+            JOIN users u ON u.id = c.user_id
+            WHERE c.project_id = ?
+        """, (proj['id'],))
+        shares = []
+        for r in cursor.fetchall():
+            shares.append({
+                "username": r['username'],
+                "user_id": r['id'],
+                "role": r['role'],
+                "is_owner": r['id'] == proj['added_by_uid'],
+            })
+        # Ensure the owner appears even on legacy projects lacking a row
+        owner_uid = proj['added_by_uid']
+        if owner_uid and not any(s['user_id'] == owner_uid for s in shares):
+            cursor.execute("SELECT username FROM users WHERE id = ?", (owner_uid,))
+            owner_row = cursor.fetchone()
+            if owner_row:
+                shares.insert(0, {"username": owner_row['username'], "user_id": owner_uid, "role": "owner", "is_owner": True})
+        return jsonify(shares)
+    except sqlite3.Error as e:
+        return jsonify({"error": f"Database error: {e}"}), 500
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+    finally:
+        conn.close()
+
 # --- SYNC LOGIC ---
 
 def process_commands(conn, commands, user_id):
@@ -440,6 +822,8 @@ def process_commands(conn, commands, user_id):
             # --- SIMPLE LAST-WRITE-WINS (LWW) ---
             cmd_time = cmd.get('created_at')
             if cmd_type.startswith('item_') and cmd_type != 'item_add' and cmd_time:
+                # (LWW staleness guard applies to item mutations only;
+                #  project_reorder is per-user and exempt by prefix.)
                 item_id = args.get('id')
                 if item_id:
                     cursor.execute("SELECT updated_at FROM items WHERE id = ?", (item_id,))
@@ -524,6 +908,28 @@ def process_commands(conn, commands, user_id):
                 cursor.execute("INSERT OR IGNORE INTO collaborators (user_id, project_id, role) VALUES (?, ?, 'writer')", (user_id, proj_id))
                 cursor.execute("INSERT INTO transaction_log (cmd_uuid, table_affected, row_id, operation) VALUES (?, 'projects', ?, 'INSERT')", (cmd_uuid, proj_id))
 
+                # Inherit-on-create: a folder created inside a parent inherits
+                # the parent's collaborators automatically (shared from birth).
+                # The creator's own INSERT log above propagates the project row
+                # only to users who can already see the project; the inherited
+                # collaborator rows need the project/item TOUCHED so recipients
+                # see it in their next delta.
+                new_parent_id = args.get('parent_id')
+                if new_parent_id:
+                    cursor.execute(
+                        "INSERT OR IGNORE INTO collaborators (user_id, project_id, role) "
+                        "SELECT user_id, ?, 'writer' FROM collaborators WHERE project_id = ?",
+                        (proj_id, new_parent_id)
+                    )
+                    if cursor.rowcount and cursor.rowcount > 0:
+                        # The folder is shared from birth: flag it so the badge
+                        # shows immediately on every client.
+                        cursor.execute("UPDATE projects SET is_shared = 1 WHERE id = ?", (proj_id,))
+                        _log_row(cursor, 'projects', proj_id, 'INSERT')
+                        cursor.execute("SELECT id FROM items WHERE project_id = ? AND IFNULL(is_deleted, 0) = 0", (proj_id,))
+                        for it in cursor.fetchall():
+                            _log_row(cursor, 'items', it['id'], 'INSERT')
+
             elif cmd_type == 'project_update':
                 proj_id = args.get('id')
                 updates = []
@@ -536,6 +942,26 @@ def process_commands(conn, commands, user_id):
                     params.append(proj_id)
                     cursor.execute(f"UPDATE projects SET {', '.join(updates)} WHERE id = ?", params)
                     cursor.execute("INSERT INTO transaction_log (cmd_uuid, table_affected, row_id, operation) VALUES (?, 'projects', ?, 'UPDATE')", (cmd_uuid, proj_id))
+
+                # Inherit-on-move: when parent_id changes, inherit the NEW
+                # parent's collaborators. Nothing is ever revoked here
+                # ("once shared, always shared"); revocation is explicit only.
+                if 'parent_id' in args:
+                    new_parent_id = args.get('parent_id')
+                    if new_parent_id:
+                        cursor.execute(
+                            "INSERT OR IGNORE INTO collaborators (user_id, project_id, role) "
+                            "SELECT user_id, ?, 'writer' FROM collaborators WHERE project_id = ?",
+                            (proj_id, new_parent_id)
+                        )
+                        if cursor.rowcount and cursor.rowcount > 0:
+                            # Inherited collaborators => the folder is now shared:
+                            # set the flag so the badge updates on drag-in.
+                            cursor.execute("UPDATE projects SET is_shared = 1 WHERE id = ?", (proj_id,))
+                            _log_row(cursor, 'projects', proj_id, 'INSERT')
+                            cursor.execute("SELECT id FROM items WHERE project_id = ? AND IFNULL(is_deleted, 0) = 0", (proj_id,))
+                            for it in cursor.fetchall():
+                                _log_row(cursor, 'items', it['id'], 'INSERT')
 
             elif cmd_type == 'project_delete':
                 proj_id = args.get('id')
@@ -569,24 +995,63 @@ def process_commands(conn, commands, user_id):
                         cursor.execute("INSERT INTO transaction_log (cmd_uuid, table_affected, row_id, operation) VALUES (?, 'projects', ?, 'UPDATE')", (sp_uuid, sp['id']))
 
             elif cmd_type == 'project_share':
+                # Thin wrapper over the sharing core: cascade + access guard.
                 proj_id = args.get('id')
                 target_username = args.get('username')
-                cursor.execute("SELECT id FROM users WHERE username = ?", (target_username,))
-                target_user = cursor.fetchone()
-                
-                if target_user:
-                    t_uid = target_user['id']
-                    cursor.execute("INSERT OR IGNORE INTO collaborators (user_id, project_id, role) VALUES (?, ?, 'writer')", (t_uid, proj_id))
-                    cursor.execute("UPDATE projects SET is_shared = 1 WHERE id = ?", (proj_id,))
-                    
-                    log_uuid = str(uuid.uuid4())
-                    cursor.execute("INSERT INTO transaction_log (cmd_uuid, table_affected, row_id, operation) VALUES (?, 'projects', ?, 'INSERT')", (log_uuid, proj_id))
-                    
-                    cursor.execute("SELECT id FROM items WHERE project_id = ? AND is_deleted = 0", (proj_id,))
-                    items = cursor.fetchall()
-                    for it in items:
-                        i_uuid = str(uuid.uuid4())
-                        cursor.execute("INSERT INTO transaction_log (cmd_uuid, table_affected, row_id, operation) VALUES (?, 'items', ?, 'INSERT')", (i_uuid, it['id']))
+                target_user = _resolve_user(cursor, target_username)
+
+                if target_user and not _is_system_project(proj_id) and not _can_access(cursor, user_id, proj_id):
+                    # Actor lacks access: skip (logged), never hard-fail the batch.
+                    cursor.execute("INSERT INTO transaction_log (cmd_uuid, table_affected, row_id, operation) VALUES (?, 'projects', ?, 'SKIP_NO_ACCESS')", (cmd_uuid, proj_id))
+                elif target_user:
+                    subtree = _project_subtree_ids(cursor, proj_id)
+                    _grant_access(cursor, user_id, subtree, target_user['id'])
+
+            elif cmd_type == 'project_reorder':
+                # Per-user sidebar ordering. Upserts the ACTING user's rows
+                # only; never touches the shared projects.child_order and never
+                # propagates to other users (their sidebar order is their own).
+                orders = args.get('orders')
+                if orders is None and args.get('id') is not None and args.get('sort_key') is not None:
+                    orders = [{'project_id': args.get('id') or args.get('project_id'), 'sort_key': args.get('sort_key')}]
+                orders = orders or []
+
+                # Lazy seed: if this user has NO personal order rows yet (e.g.
+                # they registered after the Phase-6 migration ran), seed them
+                # from the current global display order so fractional keys
+                # never collide with other projects' keys on the first drag.
+                cursor.execute("SELECT COUNT(*) AS n FROM project_view_orders WHERE user_id = ?", (user_id,))
+                if cursor.fetchone()['n'] == 0 and orders:
+                    cursor.execute("""
+                        INSERT OR IGNORE INTO project_view_orders (user_id, project_id, sort_key, updated_at)
+                        SELECT ?, id, CAST(IFNULL(child_order, 0) AS REAL) + 1000.0, NULL
+                        FROM projects WHERE IFNULL(is_deleted, 0) = 0
+                    """, (user_id,))
+
+                now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                for o in (orders or []):
+                    pid = o.get('project_id') or o.get('id')
+                    sk = o.get('sort_key')
+                    if pid is None or sk is None:
+                        continue
+                    cursor.execute("""
+                        INSERT INTO project_view_orders (user_id, project_id, sort_key, updated_at)
+                        VALUES (?, ?, ?, ?)
+                        ON CONFLICT(user_id, project_id)
+                        DO UPDATE SET sort_key = excluded.sort_key, updated_at = excluded.updated_at
+                    """, (user_id, pid, float(sk), now_iso))
+
+            elif cmd_type == 'project_unshare':
+                # Explicit revocation, cascading down the subtree.
+                proj_id = args.get('id')
+                target_username = args.get('username')
+                target_user = _resolve_user(cursor, target_username)
+
+                if target_user and not _is_system_project(proj_id) and not _can_access(cursor, user_id, proj_id):
+                    cursor.execute("INSERT INTO transaction_log (cmd_uuid, table_affected, row_id, operation) VALUES (?, 'projects', ?, 'SKIP_NO_ACCESS')", (cmd_uuid, proj_id))
+                elif target_user:
+                    subtree = _project_subtree_ids(cursor, proj_id)
+                    _revoke_access(cursor, subtree, target_user['id'])
 
             # --- LABEL COMMANDS ---
             elif cmd_type == 'label_add':
@@ -800,6 +1265,16 @@ def get_delta(conn, client_token, user_id):
                     f_dict['type'] = 'saved_filter'
                     updates.append(f_dict)
 
+    # Per-user sidebar ordering: only meaningful on a full sync (delta responses
+    # never carry it — project_reorder is deliberately NOT logged in the shared
+    # transaction_log, so one user's arrangement never propagates to anyone).
+    project_orders = []
+    if client_token == 0:
+        cursor.execute("""
+            SELECT project_id, sort_key FROM project_view_orders WHERE user_id = ?
+        """, (user_id,))
+        project_orders = [{"project_id": r['project_id'], "sort_key": r['sort_key']} for r in cursor.fetchall()]
+
     # Calculate exact active item parity count for this user
     params = [user_id]
     proj_clause = ""
@@ -815,12 +1290,15 @@ def get_delta(conn, client_token, user_id):
     """, params)
     server_item_count = cursor.fetchone()[0]
 
-    return {
+    result = {
         "sync_token": server_token,
         "updates": updates,
         "deletes": deletes,
         "server_item_count": server_item_count
     }
+    if project_orders:
+        result["project_orders"] = project_orders
+    return result
 
 # --- MAIN ---
 

@@ -86,7 +86,22 @@ const Sidebar = {
 
         try {
             // Hide the Inbox project from the main list by checking inbox_project flag
-            const projects = await dbLocal.query("SELECT * FROM projects WHERE is_deleted=0 AND inbox_project=0 ORDER BY child_order ASC");
+            const projects = await dbLocal.query("SELECT * FROM projects WHERE is_deleted=0 AND inbox_project=0");
+            // Merge per-user sidebar ordering (personal view preference). Falls
+            // back to the shared child_order for projects the user has never
+            // arranged (e.g. brand-new projects created by someone else).
+            try {
+                const uid = localStorage.getItem('user_id');
+                const orderRows = await dbLocal.query("SELECT project_id, sort_key FROM project_view_orders WHERE user_id=?", [uid]);
+                const orderMap = {};
+                orderRows.forEach(o => { orderMap[o.project_id] = o.sort_key; });
+                projects.forEach(p => {
+                    p._sort = (p.id in orderMap) ? orderMap[p.id] : (p.child_order || 0);
+                });
+            } catch(e) {
+                projects.forEach(p => { p._sort = p.child_order || 0; });
+            }
+            projects.sort((a, b) => (a._sort - b._sort) || String(a.name).localeCompare(String(b.name)));
             
             let filters = [];
             try {
@@ -241,8 +256,10 @@ const Sidebar = {
         left.className = "flex items-center gap-2 truncate pointer-events-none"; 
         
         const hasTasks = ((this.projectCounts || {})[node.id] || 0) > 0;
-        const icon = node.is_shared 
-            ? `<i class="ri-user-shared-line text-lg text-gray-500"></i>`
+        // Shared folders keep their color but get the folder+share glyph so
+        // they stay identifiable as folders at a glance.
+        const icon = node.is_shared
+            ? `<i class="ri-folder-shared-fill text-lg" style="color: ${this.getColor(node.color)}"></i>`
             : `<i class="${hasTasks ? 'ri-folder-fill' : 'ri-folder-line'} text-lg" style="color: ${this.getColor(node.color)}"></i>`;
 
         left.innerHTML = `${icon} <span class="truncate">${node.name}</span>`;
@@ -504,32 +521,107 @@ const Sidebar = {
     async finalizeReorder(type, container, newParentId) {
         // Collect all siblings in new order
         const children = Array.from(container.children).filter(el => el.tagName === 'LI');
+
+        if (type === 'project') {
+            await this.finalizeProjectReorder(children, newParentId);
+            return;
+        }
+
+        // Labels/filters: ordering stays global (unchanged behavior)
         const updates = [];
-
         children.forEach((li, idx) => {
-            // For projects, the ID is on the div inside the li
-            let id;
-            if (type === 'project') {
-                const div = li.querySelector('div.nav-item');
-                id = div ? div.dataset.id : null;
-            } else {
-                id = li.dataset.id;
-            }
-
+            const id = li.dataset.id;
             if (!id) return;
-
-            if (type === 'project') {
-                updates.push({ id, child_order: idx, parent_id: newParentId });
-            } else {
-                updates.push({ id, item_order: idx });
-            }
+            updates.push({ id, item_order: idx });
         });
 
         const cmdType = `${type}_update`;
-        // Optimization: Queue all updates silently, then trigger one sync
         for(const u of updates) {
             await window.app.sync.queueCommand(cmdType, u, { emit: false });
         }
+        window.app.sync.dispatchEvent(new CustomEvent('database-updated'));
+        window.app.sync.pushSync();
+    },
+
+    async finalizeProjectReorder(childLis, newParentId) {
+        // Hierarchy moves (parent_id) are SHARED and propagate to everyone.
+        // Sibling ORDER is a per-user view preference (project_view_orders),
+        // so one user's drag never rearranges another user's sidebar.
+        const ids = childLis.map(li => {
+            const div = li.querySelector('div.nav-item');
+            return div ? div.dataset.id : null;
+        }).filter(Boolean);
+        if (!ids.length) return;
+
+        // 1. Hierarchy: every moved sibling gets the new parent (shared row)
+        for (const id of ids) {
+            await window.app.sync.queueCommand('project_update', { id, parent_id: newParentId }, { emit: false });
+        }
+
+        // 2. Personal order with fractional sort keys. Seed any project that
+        //    lacks a personal key from the current display order (which the
+        //    sidebar computed from global child_order), then place each moved
+        //    item at a midpoint. Rebalance to 1000-steps if the gap collapses.
+        const uid = localStorage.getItem('user_id');
+        const getSortKey = async (id) => {
+            const row = await dbLocal.queryOne(
+                "SELECT sort_key FROM project_view_orders WHERE user_id=? AND project_id=?", [uid, id]);
+            return row ? row.sort_key : null;
+        };
+        for (const id of ids) {
+            if (await getSortKey(id) === null) {
+                const proj = await dbLocal.queryOne("SELECT child_order FROM projects WHERE id=?", [id]);
+                const seed = proj && proj.child_order !== null && proj.child_order !== undefined
+                    ? (proj.child_order + 1) * 1000 : 1000;
+                await dbLocal.run(
+                    `INSERT INTO project_view_orders (user_id, project_id, sort_key, updated_at)
+                     VALUES (?, ?, ?, ?)
+                     ON CONFLICT(user_id, project_id) DO UPDATE SET sort_key = excluded.sort_key, updated_at = excluded.updated_at`,
+                    [uid, id, seed, new Date().toISOString()]
+                );
+                await window.app.sync.queueCommand('project_reorder', { project_id: id, sort_key: seed }, { emit: false });
+            }
+        }
+
+        const setSortKey = async (id, key) => {
+            await dbLocal.run(
+                `INSERT INTO project_view_orders (user_id, project_id, sort_key, updated_at)
+                 VALUES (?, ?, ?, ?)
+                 ON CONFLICT(user_id, project_id) DO UPDATE SET sort_key = excluded.sort_key, updated_at = excluded.updated_at`,
+                [uid, id, key, new Date().toISOString()]
+            );
+            await window.app.sync.queueCommand('project_reorder', { project_id: id, sort_key: key }, { emit: false });
+        };
+
+        let prev = null;
+        for (const id of ids) {
+            let key;
+            if (prev === null) {
+                key = (await getSortKey(id)) - 1000;
+            } else {
+                const a = await getSortKey(prev);
+                const b = await getSortKey(id);
+                if (b - a < 1e-6) {
+                    // Neighbors share a key: rebalance this level to 1000-steps
+                    const level = await dbLocal.query(
+                        "SELECT project_id, sort_key FROM project_view_orders WHERE user_id=? ORDER BY sort_key", [uid]);
+                    level.forEach((r, i) => { r._new = (i + 1) * 1000; });
+                    for (const r of level) {
+                        await dbLocal.run(
+                            "UPDATE project_view_orders SET sort_key=?, updated_at=? WHERE user_id=? AND project_id=?",
+                            [r._new, new Date().toISOString(), uid, r.project_id]
+                        );
+                        await window.app.sync.queueCommand('project_reorder', { project_id: r.project_id, sort_key: r._new }, { emit: false });
+                    }
+                    key = (await getSortKey(prev)) + 1000;
+                } else {
+                    key = (a + b) / 2;
+                }
+            }
+            await setSortKey(id, key);
+            prev = id;
+        }
+
         window.app.sync.dispatchEvent(new CustomEvent('database-updated'));
         window.app.sync.pushSync();
     },

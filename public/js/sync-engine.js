@@ -342,6 +342,21 @@ class SyncEngine extends EventTarget {
                 await dbLocal.run("UPDATE items SET is_deleted=1 WHERE project_id=?", [args.id]);
             } else if (type === 'project_share') {
                 await dbLocal.run("UPDATE projects SET is_shared=1 WHERE id=?", [args.id]);
+            } else if (type === 'project_reorder') {
+                // Per-user personal ordering: write only MY rows locally.
+                const nowIso = new Date().toISOString();
+                let orders = args.orders;
+                if (!orders && args.project_id && args.sort_key !== undefined) {
+                    orders = [{ project_id: args.project_id, sort_key: args.sort_key }];
+                }
+                for (const o of (orders || [])) {
+                    await dbLocal.run(
+                        `INSERT INTO project_view_orders (user_id, project_id, sort_key, updated_at)
+                         VALUES (?, ?, ?, ?)
+                         ON CONFLICT(user_id, project_id) DO UPDATE SET sort_key = excluded.sort_key, updated_at = excluded.updated_at`,
+                        [uid, o.project_id, o.sort_key, nowIso]
+                    );
+                }
             
             // --- LABELS ---
             } else if (type === 'label_add') {
@@ -581,6 +596,26 @@ class SyncEngine extends EventTarget {
                 }
             }
 
+            // --- Per-user sidebar ordering (full syncs only; server sends the
+            // acting user's personal project order, never anyone else's). ---
+            if (res.project_orders && res.project_orders.length > 0) {
+                try {
+                    const uid = localStorage.getItem('user_id');
+                    const nowIso = new Date().toISOString();
+                    for (const po of res.project_orders) {
+                        await dbLocal.run(
+                            `INSERT INTO project_view_orders (user_id, project_id, sort_key, updated_at)
+                             VALUES (?, ?, ?, ?)
+                             ON CONFLICT(user_id, project_id) DO UPDATE SET sort_key = excluded.sort_key, updated_at = excluded.updated_at`,
+                            [uid, po.project_id, po.sort_key, nowIso]
+                        );
+                    }
+                    this.log(`Applied ${res.project_orders.length} personal project order(s)`);
+                } catch (orderErr) {
+                    console.warn("Failed applying project_orders", orderErr);
+                }
+            }
+
             if (res.sync_token > this.syncToken && upsertErrors === 0) {
                 this.syncToken = res.sync_token;
                 try { localStorage.setItem('sync_token', this.syncToken); } catch(e){}
@@ -588,7 +623,7 @@ class SyncEngine extends EventTarget {
                 this.log(`Skipping token update due to ${upsertErrors} upsert errors.`);
             }
 
-            if (changed) {
+            if (changed || (res.project_orders && res.project_orders.length > 0)) {
                 this.dispatchEvent(new CustomEvent('database-updated'));
             }
 
